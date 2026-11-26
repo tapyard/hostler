@@ -237,6 +237,16 @@ impl Lab {
             .find(|w| w.claim_id == claim)
     }
 
+    /// The service's last `devices.alive_ms` mark (P2-21): the time a startup reap closes an
+    /// ended claim's window at, when that is earlier than the claim's recorded end.
+    fn alive_ms(&self) -> Option<i64> {
+        Store::open(&self.home.paths().db)
+            .unwrap()
+            .setting(hostler::devices::service::keys::ALIVE_MS)
+            .unwrap()
+            .and_then(|v| v.parse().ok())
+    }
+
     fn installs(&self, device: &str) -> Vec<InstallEvent> {
         let v = self
             .home
@@ -862,12 +872,57 @@ fn startup_reap_closes_at_the_last_alive_time() {
             .unwrap_or_default();
         !id.is_empty()
     });
-    // A second of alive marks, then the service and the run die at once.
+    // A second of alive marks, then the service and the run die at once (the test home's
+    // polling makes the alive round run every 200 ms).
     std::thread::sleep(Duration::from_millis(1_000));
     let status: Value = lab.home.call(Request::ServiceStatus).unwrap();
     let pid = status["pid"].as_u64().unwrap().to_string();
+
+    // The barrier (R3): first a round has to land, so the sample below is a mark that really
+    // was written; then one more, so the kill follows a fresh mark and the mark left on disk is
+    // strictly newer than the sample. Without it, the old order (sample, then kill) could pass
+    // with no round in between and prove nothing.
+    let sampled = lab
+        .alive_ms()
+        .expect("the service records devices.alive_ms at start-up");
+    until("the next alive mark", || {
+        lab.alive_ms().is_some_and(|mark| mark > sampled)
+    });
+    let pre = lab.alive_ms().expect("an alive mark");
+    until("one more alive mark", || {
+        lab.alive_ms().is_some_and(|mark| mark > pre)
+    });
+
+    // Now the service goes first, and the test waits until the pid is gone: no alive round can
+    // commit after the sample below, so it is the *final* mark the startup reap must use (T2-2).
     let killed = now_ms();
-    let _ = Command::new("kill").args(["-9", &pid]).status();
+    let _ = Command::new("kill")
+        .args(["-9", &pid])
+        .stderr(Stdio::null())
+        .status();
+    until("the service's pid to be gone", || {
+        !Command::new("kill")
+            .args(["-0", &pid])
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
+    });
+    let post = lab
+        .alive_ms()
+        .expect("the persisted final devices.alive_ms");
+
+    // The barrier's check: the persisted mark is strictly newer than the pre-kill sample, so the
+    // old order's only lower bound (`to >= pre`) is weaker than this test's (`to >= post`). A
+    // close at `pre` — a reap that uses a mark read before the service's last commit — passes
+    // the old bound and must fail today's.
+    assert!(post > pre, "{post}: the pre-kill sample was {pre}");
+    let stale_close = pre;
+    assert!(
+        stale_close >= pre,
+        "the old bound `to >= pre` accepts a close at the sample"
+    );
+    assert!(stale_close < post, "today's bound `to >= post` rejects it");
+
     lab.kill_sleeper(&mut run);
     std::thread::sleep(Duration::from_millis(2_000));
     let restarted = now_ms();
@@ -878,9 +933,18 @@ fn startup_reap_closes_at_the_last_alive_time() {
         window.is_some()
     });
     let to = window.unwrap().to_ms.unwrap();
-    // The last alive mark before the kill, not the reap at the restart.
-    assert!(to <= killed && to < restarted, "{to}: killed {killed}");
+    // The last alive mark before the kill, not the reap at the restart. The mark can be up to
+    // 2 s after this test's stamp: the alive tick and `kill -9` reach the service later than the
+    // test recorded the time (the P4 flake: the write landed 2 ms after the stamp), so the
+    // upper bound is the stamp plus the same 2 s the lower bound allows on the other side.
+    assert!(to <= killed + 2_000, "{to}: killed {killed}");
+    assert!(to < restarted, "{to}: restarted {restarted}");
     assert!(to >= killed - 2_000, "{to}: killed {killed}");
+    // ... and never before the persisted final mark: that is the property the test is named for.
+    assert!(
+        to >= post,
+        "{to}: the persisted final mark was {post}, the pre-kill sample {pre}"
+    );
 }
 
 #[test]

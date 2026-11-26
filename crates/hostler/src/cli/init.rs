@@ -5,6 +5,7 @@ use std::process::ExitCode;
 
 use clap::Args;
 
+use crate::cli::output::{out_json, outln};
 use crate::contract::doctor::Who;
 use crate::contract::init::{ConfigState, InitReport, ServiceAction, Step};
 use crate::contract::{Envelope, HostlerError};
@@ -79,10 +80,7 @@ pub fn main(args: InitArgs) -> ExitCode {
                         error: Some(config_invalid(&problems)),
                     },
                 };
-                println!(
-                    "{}",
-                    serde_json::to_string(&envelope).expect("an envelope always encodes")
-                );
+                out_json(&envelope);
             } else {
                 print_report(&report);
             }
@@ -106,9 +104,9 @@ fn to_problems(problems: &[crate::contract::init::LineProblem]) -> Vec<ConfigPro
 }
 
 fn print_report(report: &InitReport) {
-    println!("{}", sanitize_for_terminal(&report.root));
+    outln!("{}", sanitize_for_terminal(&report.root));
     for toolchain in &report.detected.toolchains {
-        println!(
+        outln!(
             "  toolchain: {} ({})",
             toolchain_label(toolchain.kind),
             sanitize_for_terminal(&toolchain.evidence)
@@ -127,7 +125,7 @@ fn print_report(report: &InitReport) {
                 )
             })
             .collect();
-        println!("  apps: {}", apps.join(", "));
+        outln!("  apps: {}", apps.join(", "));
     }
     if !report.detected.env_files.is_empty() {
         let files: Vec<String> = report
@@ -135,30 +133,67 @@ fn print_report(report: &InitReport) {
             .env_files
             .iter()
             .map(|file| {
+                let mut notes = vec![format!("{} names, no values read", file.names.len())];
+                if file.kind == crate::contract::init::EnvFileKind::Template {
+                    notes.push("template".into());
+                }
+                if file.main_checkout {
+                    notes.push("in the main checkout".into());
+                }
+                if file.unparseable {
+                    notes.push("some lines unreadable".into());
+                }
                 format!(
-                    "{} ({} names, no values read)",
+                    "{} ({})",
                     sanitize_for_terminal(&file.path),
-                    file.names.len()
+                    notes.join(", ")
                 )
             })
             .collect();
-        println!("  env files: {}", files.join(", "));
+        outln!("  env files: {}", files.join(", "));
+    }
+    if report.detected.more_templates {
+        outln!("  env templates: only the first 20 were read");
+    }
+    for candidate in &report.share_candidates {
+        use crate::contract::init::ShareOutcome;
+        let outcome = match &candidate.outcome {
+            ShareOutcome::Listed { set } => format!("{} names set", set.len()),
+            ShareOutcome::Locked => "locked".into(),
+            ShareOutcome::NotApproved => "not approved".into(),
+            ShareOutcome::Failed { code } => format!(
+                "could not be inspected ({})",
+                serde_json::to_value(code)
+                    .ok()
+                    .and_then(|value| value.as_str().map(str::to_owned))
+                    .unwrap_or_default()
+            ),
+        };
+        outln!(
+            "  clone of this repository: {} ({outcome})",
+            sanitize_for_terminal(&candidate.root)
+        );
     }
     match &report.config {
         ConfigState::Absent => match &report.proposed_toml {
             Some(toml) => {
-                println!("  hostler.toml: absent; --write would create it with:");
+                // P6 pilot F-8: `--write` says what it did, not what it would do.
+                if report.written.iter().any(|path| path == "hostler.toml") {
+                    outln!("  hostler.toml: absent; created it with:");
+                } else {
+                    outln!("  hostler.toml: absent; --write would create it with:");
+                }
                 for line in toml.lines() {
-                    println!("    {line}");
+                    outln!("    {line}");
                 }
             }
-            None => println!("  hostler.toml: absent"),
+            None => outln!("  hostler.toml: absent"),
         },
-        ConfigState::Valid => println!("  hostler.toml: valid (never rewritten)"),
+        ConfigState::Valid => outln!("  hostler.toml: valid (never rewritten)"),
         ConfigState::Invalid { problems } => {
-            println!("  hostler.toml: invalid; nothing was written:");
+            outln!("  hostler.toml: invalid; nothing was written:");
             for problem in problems {
-                println!(
+                outln!(
                     "    line {}: {}",
                     problem.line,
                     sanitize_for_terminal(&problem.message)
@@ -183,11 +218,11 @@ fn print_report(report: &InitReport) {
                 format!("{}: {action}", sanitize_for_terminal(&change.path))
             })
             .collect();
-        println!("  docs: {}", docs.join("; "));
+        outln!("  docs: {}", docs.join("; "));
     }
-    println!("  service: {}", service_line(&report.service));
+    outln!("  service: {}", service_line(&report.service));
     if !report.written.is_empty() {
-        println!("  written: {}", report.written.join(", "));
+        outln!("  written: {}", report.written.join(", "));
     }
     print_steps(report.steps.iter(), "for you (agent)", Who::Agent);
     print_steps(report.steps.iter(), "for the person", Who::Person);
@@ -249,9 +284,9 @@ fn print_steps<'a>(steps: impl Iterator<Item = &'a Step>, heading: &str, who: Wh
     if selected.is_empty() {
         return;
     }
-    println!("{heading}:");
+    outln!("{heading}:");
     for (index, step) in selected.iter().enumerate() {
-        println!("  {}. [{}]", index + 1, step.id);
+        outln!("  {}. [{}]", index + 1, step.id);
         print_text(&step.text, "     ");
         if let Some(command) = &step.command {
             print_text(command, "     $ ");
@@ -263,6 +298,6 @@ fn print_steps<'a>(steps: impl Iterator<Item = &'a Step>, heading: &str, who: Wh
 /// survive while agent-chosen text (a path, a purpose) cannot reach it raw.
 fn print_text(text: &str, prefix: &str) {
     for line in text.split('\n') {
-        println!("{prefix}{}", sanitize_for_terminal(line));
+        outln!("{prefix}{}", sanitize_for_terminal(line));
     }
 }

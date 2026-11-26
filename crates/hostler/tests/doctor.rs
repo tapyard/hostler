@@ -428,6 +428,7 @@ const FULL_IDS: &[&str] = &[
     "service.linux_session",
     "secrets.database",
     "project.config",
+    "project.env_files",
     "project.approved",
     "project.docs",
     "project.device_rules",
@@ -460,6 +461,7 @@ fn json_ids_are_stable() {
     let (outside, _) = doctor_json(&home, home.dir.path(), &[]);
     for id in [
         "project.config",
+        "project.env_files",
         "project.approved",
         "project.docs",
         "project.device_rules",
@@ -499,7 +501,9 @@ fn exit_codes_and_human_output() {
         text.contains("  fix: hostler service start (doctor --fix runs it)"),
         "{text}"
     );
-    assert!(text.contains("problems, "), "{text}");
+    assert!(text.contains(" problem"), "{text}");
+    // One is singular (P6 pilot F-6).
+    assert!(!text.contains("\n1 problems"), "{text}");
     // Doctor itself starts nothing.
     assert_eq!(service_pid(&home), None);
 
@@ -1219,6 +1223,34 @@ fn secrets_and_accounts_states() {
     );
 }
 
+/// P6 pilot F-6: a project that declares no secret and no account has nothing to approve, so
+/// `project.approved` is skipped, not a problem; one account is enough to need the approval.
+#[test]
+fn project_approved_is_skipped_without_secrets() {
+    let home = Home::new();
+    home.start_service();
+    let repo = repo_with(&home, "plain", Some("[project]\nname = \"plain\"\n"));
+    let (report, _) = doctor_json(&home, &repo, &[]);
+    let approved = check(&report, "project.approved");
+    assert_eq!(approved.status, CheckStatus::Skipped, "{approved:?}");
+    assert!(
+        approved
+            .message
+            .contains("no secrets or accounts are declared"),
+        "{approved:?}"
+    );
+    assert!(approved.fix.is_none(), "{approved:?}");
+
+    std::fs::write(
+        repo.join("hostler.toml"),
+        "[project]\nname = \"plain\"\n\n[accounts.qa]\npurpose = \"a test login\"\nfields = \
+         [\"session\"]\n",
+    )
+    .unwrap();
+    let (report, _) = doctor_json(&home, &repo, &[]);
+    assert_eq!(status_of(&report, "project.approved"), CheckStatus::Problem);
+}
+
 /// `claims.workspace` (a TTL hold past the limit, here shortened) and `workspace.registered`.
 #[test]
 fn claims_and_workspace_states() {
@@ -1282,8 +1314,10 @@ fn doctor_never_registers_a_checkout() {
 // ---------------------------------------------------------------------------------------------
 // No env file, no value
 
-/// R1-4, structurally: no doctor source names the env-file reader, an env-file name, or
-/// init's detection.
+/// R1-4 as P6 revised it, structurally: no doctor source names the value parser (`dotenv::parse`,
+/// `dotenv::names`) or a quoted env-file name; the only env-file reads go through init's
+/// detection (`checkout_value_files`, `main_value_files`: names only, through `scan_names`), in
+/// `project.env_files` (fix round 2: doctor reads the main checkout only through its proof).
 #[test]
 fn doctor_source_reads_no_env_file() {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
@@ -1293,16 +1327,53 @@ fn doctor_source_reads_no_env_file() {
     }
     assert!(files.len() >= 6, "{files:?}");
     let quoted_env = format!("\"{}", ".env");
+    let allowed_dotenv = ["dotenv::scan_names"];
+    let allowed_detect = [
+        "init::detect::checkout_value_files",
+        "init::detect::main_value_files",
+    ];
+    let mut detects = 0;
+    let path_char = |c: char| c.is_alphanumeric() || c == '_' || c == ':';
     for path in files {
         let text = std::fs::read_to_string(&path).unwrap();
-        for needle in ["dotenv", quoted_env.as_str(), "init::detect"] {
-            assert!(!text.contains(needle), "{} names {needle}", path.display());
+        assert!(
+            !text.contains(quoted_env.as_str()),
+            "{} names a quoted env file",
+            path.display()
+        );
+        for (needle, allowed) in [
+            ("dotenv", &allowed_dotenv[..]),
+            ("init::detect", &allowed_detect[..]),
+        ] {
+            for (at, _) in text.match_indices(needle) {
+                // The whole `a::b::c` path the needle is part of.
+                let from = text[..at]
+                    .rfind(|c: char| !path_char(c))
+                    .map_or(0, |index| index + 1);
+                let to = text[at..]
+                    .find(|c: char| !path_char(c))
+                    .map_or(text.len(), |index| at + index);
+                let token = &text[from..to];
+                assert!(
+                    allowed.iter().any(|ok| token.ends_with(ok)),
+                    "{} uses {token}",
+                    path.display()
+                );
+                if token.starts_with("crate::init::detect::") {
+                    detects += 1;
+                }
+            }
         }
     }
+    assert_eq!(
+        detects, 2,
+        "project.env_files reads names through init's detection only"
+    );
 }
 
-/// R1-4, behaviourally: an env file holding the declared name changes nothing in the report,
-/// readable or not.
+/// R1-4 as P6 revised it, behaviourally: an env file's values never change the report. Two
+/// files with the same names and other values (one also unreadable to doctor) give the same
+/// report, and nothing right of a `=` appears in it.
 #[cfg(unix)]
 #[test]
 fn an_env_file_does_not_change_the_report() {
@@ -1313,14 +1384,27 @@ fn an_env_file_does_not_change_the_report() {
     let repo = repo_with(&home, "app", Some(FULL_TOML));
     let env_file = repo.join(".env.local");
     std::fs::write(&env_file, "S=a-value-doctor-never-reads\n").unwrap();
-    let readable = run(&home, &repo, &["doctor", "--json"]).stdout;
-    std::fs::set_permissions(&env_file, std::fs::Permissions::from_mode(0o000)).unwrap();
-    let unreadable = run(&home, &repo, &["doctor", "--json"]).stdout;
-    std::fs::set_permissions(&env_file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let first = run(&home, &repo, &["doctor", "--json"]).stdout;
+    std::fs::write(
+        &env_file,
+        b"S=another, longer value \xff that doctor never reads\n",
+    )
+    .unwrap();
+    let second = run(&home, &repo, &["doctor", "--json"]).stdout;
     assert_eq!(
-        String::from_utf8_lossy(&readable),
-        String::from_utf8_lossy(&unreadable)
+        String::from_utf8_lossy(&first),
+        String::from_utf8_lossy(&second)
     );
+    for text in [&first, &second] {
+        let text = String::from_utf8_lossy(text);
+        assert!(!text.contains("never reads"), "{text}");
+        assert!(!text.contains("a-value"), "{text}");
+    }
+    // A file doctor cannot open is not reported: it reads no names from it.
+    std::fs::set_permissions(&env_file, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let (unreadable, _) = doctor_json(&home, &repo, &[]);
+    std::fs::set_permissions(&env_file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(status_of(&unreadable, "project.env_files"), CheckStatus::Ok);
     // An `[agents] docs` entry naming an env file is refused, not read.
     std::fs::write(
         repo.join("hostler.toml"),
@@ -1334,8 +1418,8 @@ fn an_env_file_does_not_change_the_report() {
         assert!(found.message.contains("env file"), "{}", found.message);
     }
     assert_eq!(
-        std::fs::read_to_string(&env_file).unwrap(),
-        "S=a-value-doctor-never-reads\n"
+        std::fs::read(&env_file).unwrap(),
+        b"S=another, longer value \xff that doctor never reads\n"
     );
 }
 
@@ -1756,4 +1840,224 @@ async fn unknown_registered_binary_is_never_restarted() {
     let fix = found.fix.as_ref().unwrap();
     assert_eq!(fix.command.as_deref(), Some("hostler service restart"));
     assert!(fix.safe, "{fix:?}");
+}
+
+// ---------------------------------------------------------------------------------------------
+// P6 Task 1: `project.env_files`
+
+/// A generated marker for a value (P6 Global Constraints: never a real value).
+fn marker() -> String {
+    format!(
+        "hostler-p6-marker-{}",
+        &uuid::Uuid::new_v4().simple().to_string()[..16]
+    )
+}
+
+const ENV_TOML: &str = "[secrets.S]\npurpose = \"the test secret\"\n";
+
+fn env_checks(report: &DoctorReport) -> Vec<&Check> {
+    report
+        .checks
+        .iter()
+        .filter(|c| c.id.starts_with("project.env_files"))
+        .collect()
+}
+
+fn import_command(path: &Path) -> String {
+    let path = hostler::project::display_path(&std::fs::canonicalize(path).unwrap());
+    format!(
+        "hostler secret import {} --delete",
+        hostler::init::shell_quote(&path, hostler::init::Shell::current())
+    )
+}
+
+#[test]
+fn project_env_files_warns_for_a_declared_name_in_a_value_file() {
+    let home = Home::new();
+    home.start_service();
+    let value = marker();
+    let repo = repo_with(&home, "envapp", Some(ENV_TOML));
+
+    // No value file: one ok check.
+    let (report, _) = doctor_json(&home, &repo, &[]);
+    let found = env_checks(&report);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].id, "project.env_files");
+    assert_eq!(found[0].status, CheckStatus::Ok);
+
+    // A declared name, not yet stored: the person's import, never run by --fix.
+    let file = repo.join(".env.local");
+    let body = format!("S={value}\nOTHER={value}\n");
+    std::fs::write(&file, &body).unwrap();
+    let out = run(&home, &repo, &["doctor", "--json", "--fix"]);
+    let text = format!("{}{}", stdout(&out), stderr(&out));
+    assert!(!text.contains(&value), "a value reached doctor's output");
+    let report: DoctorReport = serde_json::from_value(json_of(&out)["data"].clone()).unwrap();
+    let found = env_checks(&report);
+    assert_eq!(found.len(), 1, "{found:?}");
+    let warned = found[0];
+    assert_eq!(warned.id, "project.env_files..env.local");
+    assert_eq!(warned.status, CheckStatus::Warn);
+    assert_eq!(
+        warned.message,
+        ".env.local holds 1 of this project's secrets in plain text"
+    );
+    let fix = warned.fix.as_ref().unwrap();
+    assert_eq!(fix.who, Who::Person);
+    assert!(!fix.safe);
+    assert_eq!(fix.command.as_deref(), Some(import_command(&file).as_str()));
+    assert_eq!(warned.details["names"], json!(["S"]));
+    assert_eq!(warned.details["unparseable"], false);
+    assert!(
+        report
+            .fixed
+            .iter()
+            .all(|o| !o.check.starts_with("project.env_files")),
+        "{:?}",
+        report.fixed
+    );
+    // --fix neither imported nor deleted it.
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), body);
+    home.unlock_new("a test password, not a secret");
+    home.approve(&repo);
+    let listed = home
+        .call(hostler::contract::wire::Request::SecretList {
+            project: hostler::project::current(&repo).unwrap().project,
+            declared: vec![],
+        })
+        .unwrap();
+    assert_eq!(listed["secrets"], json!([]), "--fix imported something");
+
+    // Stored already: the fix is to delete the file, and no command.
+    home.set(&repo, "S", &value);
+    let (report, _) = doctor_json(&home, &repo, &["--fix"]);
+    let stored = check(&report, "project.env_files..env.local");
+    assert_eq!(stored.status, CheckStatus::Warn);
+    assert_eq!(
+        stored.message,
+        ".env.local holds 1 of this project's secrets in plain text; their values are already \
+         stored in hostler"
+    );
+    let fix = stored.fix.as_ref().unwrap();
+    assert_eq!(fix.command, None);
+    assert_eq!(
+        fix.text,
+        "delete .env.local (its values are stored in hostler)"
+    );
+    assert_eq!(fix.who, Who::Person);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), body);
+
+    // Deleted: ok again.
+    std::fs::remove_file(&file).unwrap();
+    let (report, _) = doctor_json(&home, &repo, &[]);
+    assert_eq!(status_of(&report, "project.env_files"), CheckStatus::Ok);
+}
+
+#[test]
+fn project_env_files_warns_for_an_unparseable_value_file() {
+    let home = Home::new();
+    home.start_service();
+    let value = marker();
+    let repo = repo_with(&home, "envbad", Some(ENV_TOML));
+    std::fs::write(
+        repo.join(".env"),
+        format!("OTHER={value}\nthis line hides {value}\n"),
+    )
+    .unwrap();
+    let out = run(&home, &repo, &["doctor"]);
+    assert!(!stdout(&out).contains(&value), "{}", stdout(&out));
+    let (report, _) = doctor_json(&home, &repo, &[]);
+    let check = check(&report, "project.env_files..env");
+    assert_eq!(check.status, CheckStatus::Warn);
+    assert_eq!(
+        check.message,
+        ".env has lines hostler cannot read; it may hold secrets"
+    );
+    let fix = check.fix.as_ref().unwrap();
+    assert_eq!(
+        (fix.who, fix.safe, fix.command.as_deref()),
+        (Who::Person, false, None)
+    );
+    assert_eq!(check.details["names"], json!([]));
+    assert_eq!(check.details["unparseable"], true);
+    // A file with a declared name and an unreadable line says both.
+    std::fs::write(repo.join(".env"), "S=x\nnot a line\n").unwrap();
+    let (report, _) = doctor_json(&home, &repo, &[]);
+    assert_eq!(
+        check_of(&report, "project.env_files..env").message,
+        ".env holds 1 of this project's secrets in plain text; some of its lines cannot be read"
+    );
+    // A template and a value file without declared names are not warnings.
+    std::fs::write(repo.join(".env"), "OTHER=1\n").unwrap();
+    std::fs::write(repo.join(".env.example"), "S=\nnot a line\n").unwrap();
+    let (report, _) = doctor_json(&home, &repo, &[]);
+    assert_eq!(status_of(&report, "project.env_files"), CheckStatus::Ok);
+}
+
+fn check_of<'a>(report: &'a DoctorReport, id: &str) -> &'a Check {
+    check(report, id)
+}
+
+#[test]
+fn project_env_files_skips_without_a_valid_hostler_toml() {
+    let home = Home::new();
+    home.start_service();
+    let repo = repo_with(&home, "envnone", None);
+    std::fs::write(repo.join(".env.local"), "S=x\n").unwrap();
+    let (report, _) = doctor_json(&home, &repo, &[]);
+    let found = env_checks(&report);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].status, CheckStatus::Skipped);
+    assert_eq!(
+        found[0].message,
+        "hostler.toml is missing or invalid (see project.config)"
+    );
+    std::fs::write(repo.join("hostler.toml"), "[secrets.s]\n").unwrap();
+    let (report, _) = doctor_json(&home, &repo, &[]);
+    assert_eq!(
+        status_of(&report, "project.env_files"),
+        CheckStatus::Skipped
+    );
+}
+
+#[test]
+fn project_env_files_sees_the_main_checkout_from_a_worktree() {
+    let home = Home::new();
+    home.start_service();
+    let value = marker();
+    let main = home.make_repo("envmain");
+    std::fs::create_dir_all(main.join(".git/worktrees/wt")).unwrap();
+    std::fs::write(main.join(".git/worktrees/wt/HEAD"), "ref: refs/heads/wt\n").unwrap();
+    std::fs::write(main.join(".git/worktrees/wt/commondir"), "../..\n").unwrap();
+    std::fs::write(main.join(".env.local"), format!("S={value}\n")).unwrap();
+    let wt = home.dir.path().join("repos/envmain-wt");
+    std::fs::create_dir_all(&wt).unwrap();
+    std::fs::write(
+        wt.join(".git"),
+        format!("gitdir: {}\n", main.join(".git/worktrees/wt").display()),
+    )
+    .unwrap();
+    std::fs::write(
+        main.join(".git/worktrees/wt/gitdir"),
+        format!("{}\n", wt.join(".git").display()),
+    )
+    .unwrap();
+    std::fs::write(wt.join("hostler.toml"), ENV_TOML).unwrap();
+
+    let out = run(&home, &wt, &["doctor", "--json"]);
+    assert!(!stdout(&out).contains(&value));
+    let report: DoctorReport = serde_json::from_value(json_of(&out)["data"].clone()).unwrap();
+    let file = main.join(".env.local");
+    let shown = hostler::project::display_path(&std::fs::canonicalize(&file).unwrap());
+    let check = check(&report, "project.env_files.main-checkout/.env.local");
+    assert_eq!(check.status, CheckStatus::Warn);
+    assert_eq!(
+        check.message,
+        format!("{shown} holds 1 of this project's secrets in plain text")
+    );
+    assert_eq!(
+        check.fix.as_ref().unwrap().command.as_deref(),
+        Some(import_command(&file).as_str())
+    );
+    assert_eq!(env_checks(&report).len(), 1);
 }

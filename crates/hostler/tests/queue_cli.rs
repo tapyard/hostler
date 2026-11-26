@@ -29,13 +29,11 @@ impl Home {
     }
 
     fn run(&self, args: &[&str]) -> Output {
-        // A ledger that does not exist: this machine's real rn-looky work must not block tests.
+        // A ledger of the test's own: absent unless a test writes it, so this machine's real
+        // rn-looky work never blocks tests.
         Command::new(BIN)
             .env("HOSTLER_HOME", &self.home)
-            .env(
-                "HOSTLER_LOOKY_LEDGER",
-                self.home.join("no-looky-ledger.json"),
-            )
+            .env("HOSTLER_LOOKY_LEDGER", self.ledger())
             .env_remove("HOSTLER_TEST_CONTRACT_VERSION")
             .env_remove("HOSTLER_TEST_EXIT_AFTER_COMMIT")
             // L58: a service this command starts stops when this test process is gone.
@@ -44,6 +42,10 @@ impl Home {
             .stdin(Stdio::null())
             .output()
             .unwrap()
+    }
+
+    fn ledger(&self) -> PathBuf {
+        self._dir.path().join("looky-ledger.json")
     }
 
     fn json(&self, args: &[&str]) -> Value {
@@ -209,4 +211,123 @@ fn capacity_set_17_is_rejected() {
             .success()
     );
     assert_eq!(home.json(&["queue", "--json"])["data"]["capacity"], 2);
+}
+
+/// rn-looky's `owner.bootId` for this boot, as its ledger writes it.
+#[cfg(unix)]
+fn looky_boot() -> String {
+    #[cfg(target_os = "macos")]
+    let seconds = {
+        let out = Command::new("sysctl")
+            .args(["-n", "kern.boottime"])
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout)
+            .unwrap()
+            .split("sec =")
+            .nth(1)
+            .unwrap()
+            .trim()
+            .chars()
+            .take_while(char::is_ascii_digit)
+            .collect::<String>()
+    };
+    #[cfg(target_os = "linux")]
+    let seconds = std::fs::read_to_string("/proc/stat")
+        .unwrap()
+        .lines()
+        .find_map(|l| l.strip_prefix("btime ").map(|s| s.trim().to_owned()))
+        .unwrap();
+    format!("boot-{seconds}")
+}
+
+#[cfg(unix)]
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64
+}
+
+/// P6 F-2: an rn-looky task's age comes from the ledger's `grantedAt` (rn-looky's
+/// `toISOString`); without a usable one it is unknown in `queue` and `queue --json`, never
+/// computed from epoch 0. The owner of both entries is this test process (live, this boot).
+#[cfg(unix)]
+#[tokio::test]
+async fn foreign_task_ages_come_from_the_ledger_or_are_unknown() {
+    let home = Home::new();
+    let lstart = Command::new("ps")
+        .args(["-o", "lstart=", "-p", &std::process::id().to_string()])
+        .output()
+        .unwrap();
+    let owner = serde_json::json!({
+        "pid": std::process::id(),
+        "bootId": looky_boot(),
+        "startTime": String::from_utf8(lstart.stdout).unwrap().trim(),
+    });
+    // 2026-01-01T00:00:00Z and 2026-01-01T00:05:00Z.
+    const ENQUEUED: i64 = 1_767_225_600_000;
+    const GRANTED: i64 = ENQUEUED + 300_000;
+    let ledger = serde_json::json!({"version": 1, "heavy": {"capacity": 1, "entries": [
+        {
+            "id": "h1-known", "ticket": 1, "kind": "deps", "command": "yarn deps",
+            "path": "/work/app", "owner": owner, "state": "running",
+            "enqueuedAt": "2026-01-01T00:00:00.000Z", "grantedAt": "2026-01-01T00:05:00.000Z",
+        },
+        {
+            // The verifier's shape: no grantedAt, and an `lstart` string where a time goes.
+            "id": "h2-unknown", "ticket": 2, "kind": "native", "command": "yarn ios",
+            "path": "/work/app", "owner": owner, "state": "running",
+            "enqueuedAt": "Thu Jan  1 00:00:00 2026",
+        },
+    ]}});
+    std::fs::write(home.ledger(), ledger.to_string()).unwrap();
+    let before = now_ms();
+    let _client = home.client().await;
+
+    let snapshot = home.json(&["queue", "--json"]);
+    let foreign = snapshot["data"]["foreign_running"].as_array().unwrap();
+    assert_eq!(foreign.len(), 2, "{snapshot}");
+    let known = foreign
+        .iter()
+        .find(|e| e["id"] == "looky:h1-known")
+        .unwrap();
+    assert_eq!(known["granted_at_ms"], GRANTED);
+    assert_eq!(known["enqueued_at_ms"], ENQUEUED);
+    let unknown = foreign
+        .iter()
+        .find(|e| e["id"] == "looky:h2-unknown")
+        .unwrap();
+    assert_eq!(unknown["granted_at_ms"], Value::Null, "{unknown}");
+    // The contract's required `enqueued_at_ms`: when hostler first read it, never 0.
+    let first_seen = unknown["enqueued_at_ms"].as_i64().unwrap();
+    assert!(first_seen >= before && first_seen <= now_ms(), "{unknown}");
+
+    let out = home.run(&["queue"]);
+    assert!(out.status.success(), "{out:?}");
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        text.contains(
+            "  looky:h2-unknown  native  PID {pid}  held for an unknown time  yarn ios  \
+             (/work/app) [rn-looky ledger]\n"
+                .replace("{pid}", &std::process::id().to_string())
+                .as_str()
+        ),
+        "{text}"
+    );
+    let minutes = |at: i64| (at - GRANTED) / 60_000;
+    let (low, high) = (minutes(before), minutes(now_ms()));
+    assert!(
+        (low..=high).any(|m| text.contains(&format!(
+            "  looky:h1-known  deps  PID {}  held {m} min  yarn deps  (/work/app) [rn-looky \
+             ledger]\n",
+            std::process::id()
+        ))),
+        "{text}"
+    );
+    assert!(
+        text.starts_with("Heavy queue: capacity 1, 2 running, 0 waiting\n"),
+        "{text}"
+    );
+    assert!(!text.contains("  waiting "), "{text}");
 }

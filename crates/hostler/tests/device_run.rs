@@ -8,8 +8,10 @@ mod common;
 #[path = "common/fake_tools.rs"]
 mod fake_tools;
 
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use common::{BIN, Home, stderr, stdout};
@@ -1349,6 +1351,77 @@ fn device_gone_at_spawn_refuses_78_and_does_not_run() {
     );
     assert!(!marker.exists(), "the command ran without its device");
     assert!(lab.claims_on(PHONE_ID).is_empty());
+}
+
+/// P6 F1: `run --heavy --device` without `--max-wait` waits the heavy default (60 minutes, or
+/// `$HOSTLER_HEAVY_MAX_WAIT`), not a claim's 5 minutes: its waiting line states the bound, so the
+/// test reads it without waiting for it.
+#[test]
+fn heavy_device_run_waits_the_heavy_default() {
+    let lab = Lab::new(phone_world(), &[]);
+    lab.phone();
+    let (a, b) = (lab.repo("a"), lab.repo("b"));
+    let gate = lab.home.dir.path().join("gate");
+    let heavy = lab.gated(&a, &["--heavy=gradle"], &gate);
+    assert!(wait_for(Duration::from_secs(20), || {
+        lab.home
+            .call(Request::QueueSnapshot)
+            .ok()
+            .is_some_and(|q| q["running"].as_array().is_some_and(|e| !e.is_empty()))
+    }));
+    for (env, line) in [
+        (None, " s of 60 min — this is waiting, not hanging"),
+        (Some("90"), " s of 90 min — this is waiting, not hanging"),
+    ] {
+        let mut cmd = lab.run(&b, &["--heavy=gradle", "--device", "phone", "--", "true"]);
+        match env {
+            Some(v) => cmd.env("HOSTLER_HEAVY_MAX_WAIT", v),
+            None => cmd.env_remove("HOSTLER_HEAVY_MAX_WAIT"),
+        };
+        let mut run = cmd.spawn().unwrap();
+        let err = Arc::new(Mutex::new(String::new()));
+        let reader = {
+            let (pipe, err) = (run.stderr.take().unwrap(), Arc::clone(&err));
+            std::thread::spawn(move || {
+                for l in BufReader::new(pipe).lines() {
+                    let l = l.unwrap();
+                    let mut e = err.lock().unwrap();
+                    e.push_str(&l);
+                    e.push('\n');
+                }
+            })
+        };
+        let seen = wait_for(Duration::from_secs(20), || {
+            err.lock().unwrap().contains("[hostler] Heavy queue (")
+        });
+        let text = err.lock().unwrap().clone();
+        assert!(seen, "no waiting line: {text}");
+        assert!(text.contains(line), "{text}");
+        assert!(!text.contains(" of 5 min"), "{text}");
+        // Its device lease is granted while it waits for the slot.
+        assert_eq!(lab.claims_on(PHONE_ID).len(), 1);
+        // Withdrawn by SIGINT to the run's own pid: the lease and the queue entry go.
+        signal(&run, "INT");
+        let out = finish(run, Duration::from_secs(20));
+        reader.join().unwrap();
+        let text = err.lock().unwrap().clone();
+        assert_eq!(out.status.code(), Some(130), "{text}");
+        assert!(
+            text.contains("[hostler] Interrupted; the request was withdrawn.\n"),
+            "{text}"
+        );
+        assert!(
+            wait_for(Duration::from_secs(10), || lab
+                .claims_on(PHONE_ID)
+                .is_empty()),
+            "the lease was left behind"
+        );
+    }
+    open(&gate);
+    assert_eq!(
+        finish(heavy, Duration::from_secs(20)).status.code(),
+        Some(0)
+    );
 }
 
 /// A lease on `id` exists (granted, its command not started yet).

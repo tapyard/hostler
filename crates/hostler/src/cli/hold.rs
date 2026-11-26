@@ -15,6 +15,7 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use crate::cli::claim_wait::{Acquired, Deadline, Gave};
+use crate::cli::output::{errln, out_json, outln};
 use crate::cli::secrets::request::parse_minutes;
 use crate::cli::workspace;
 use crate::cli::{claim_wait, output, resource_run, spawn, wait};
@@ -48,7 +49,7 @@ pub enum HoldCommand {
         #[command(flatten)]
         options: HoldOptions,
     },
-    /// Hold a phone, emulator or simulator for this workspace (P3b).
+    /// Hold a phone, emulator or simulator for this workspace.
     Device {
         /// An alias or id, or `auto`, `auto:<platform>`, `auto:<platform>:<kind>`.
         device: String,
@@ -288,7 +289,7 @@ pub fn main_release(args: ReleaseArgs) -> ExitCode {
                     Released::Seizure(record) => print_envelope(record),
                 }
             } else {
-                println!("{}", done.line);
+                outln!("{}", done.line);
             }
             ExitCode::SUCCESS
         }
@@ -326,17 +327,14 @@ fn print_envelope<T: Serialize>(data: &T) {
         data: Some(data),
         error: None,
     };
-    println!(
-        "{}",
-        serde_json::to_string(&envelope).expect("an envelope always encodes")
-    );
+    out_json(&envelope);
 }
 
 fn print_hold(held: &Held) {
     let claim = &held.claim;
     let display = &claim.resource.display;
     if held.reentrant {
-        println!(
+        outln!(
             "[hostler] {display} is already claimed by your run {}; it is released when that run \
              ends.",
             claim.id
@@ -358,22 +356,23 @@ fn print_hold(held: &Held) {
         ));
     }
     line.push_str(&format!(". Release it with: hostler release {}", claim.id));
-    println!("{line}");
+    outln!("{line}");
 }
 
 fn print_renew(claim: &Claim) {
     let display = &claim.resource.display;
     match &claim.binding {
-        Some(HoldBinding::Ttl { expires_at_ms, .. }) => println!(
+        Some(HoldBinding::Ttl { expires_at_ms, .. }) => outln!(
             "[hostler] Hold {} on {display} lasts until {}.",
             claim.id,
             claim_wait::hh_mm(*expires_at_ms)
         ),
-        Some(HoldBinding::Process { holder }) => println!(
+        Some(HoldBinding::Process { holder }) => outln!(
             "[hostler] Hold {} on {display} lasts while PID {} lives.",
-            claim.id, holder.pid
+            claim.id,
+            holder.pid
         ),
-        None => println!("[hostler] Hold {} on {display} has no expiry.", claim.id),
+        None => outln!("[hostler] Hold {} on {display} has no expiry.", claim.id),
     }
 }
 
@@ -574,7 +573,7 @@ async fn ready_hold(
                 },
                 resource_run::NotReady::Refused(e) => {
                     if !released {
-                        eprintln!("[hostler] {}.", sanitize_for_terminal(&end));
+                        errln!("[hostler] {}.", sanitize_for_terminal(&end));
                     }
                     refusal(e)
                 }
@@ -583,7 +582,7 @@ async fn ready_hold(
     };
     resource_run::merge_device(&mut held.claim, &info);
     if let Some(reason) = claim_wait::sessions_unknown(client).await {
-        eprintln!("{}", claim_wait::sessions_unknown_line(&reason));
+        errln!("{}", claim_wait::sessions_unknown_line(&reason));
     }
     Ok(())
 }
@@ -979,7 +978,7 @@ async fn release(id: String, force: bool, confirmation: Option<String>) -> Resul
     if claim.resource.kind == ResourceKind::Device {
         let (warnings, _) = resource_run::device_end(&mut client, &claim, &workspace.id).await;
         for line in warnings {
-            eprintln!("{line}");
+            errln!("{line}");
         }
     }
     Ok(Done {
@@ -1134,7 +1133,7 @@ struct Failure {
 impl Failure {
     fn report(self, json: bool) -> ExitCode {
         for line in &self.lines {
-            eprintln!("{line}");
+            errln!("{line}");
         }
         if json {
             let envelope: Envelope<()> = Envelope {
@@ -1142,10 +1141,7 @@ impl Failure {
                 data: None,
                 error: Some(self.error),
             };
-            println!(
-                "{}",
-                serde_json::to_string(&envelope).expect("an envelope always encodes")
-            );
+            out_json(&envelope);
         } else if self.lines.is_empty() {
             output::print_error(&self.error);
         }

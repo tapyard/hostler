@@ -23,7 +23,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::contract::claims::FORCE_SENTENCE;
-use crate::contract::init::{AgentDocKind, Detected, DocsAction, DocsChange};
+use crate::contract::init::{AgentDocKind, Detected, DocsAction, DocsChange, ToolchainKind};
 use crate::project::config::{ConfigProblem, ProjectConfig};
 
 /// The block's first line.
@@ -34,13 +34,57 @@ pub const END: &str = "<!-- hostler:end -->";
 /// The most lines a block may have between (and including) its markers.
 pub const MAX_LINES: usize = 25;
 
+/// What the block says about the project beyond `hostler.toml`: what detection knows (P6 F2).
+/// Init takes it from its own detection ([`Facts::of`]); doctor, which never runs init's
+/// detection, from [`Facts::read`]. Both walk the same checkout root the same way, so init and
+/// doctor render the same block and agree on `current`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Facts {
+    /// A `package.json` in the checkout names `react-native` (`ToolchainKind::ReactNative`).
+    pub react_native: bool,
+}
+
+impl Facts {
+    /// The facts in init's detection.
+    pub fn of(detected: &Detected) -> Facts {
+        Facts {
+            react_native: detected
+                .toolchains
+                .iter()
+                .any(|toolchain| toolchain.kind == ToolchainKind::ReactNative),
+        }
+    }
+
+    /// The facts of the checkout at `root`, read the way detection reads them: the tree walk
+    /// and the `package.json` files only, never an env file (doctor's R1-4).
+    pub fn read(root: &Path) -> Facts {
+        Facts {
+            react_native: crate::init::detect::is_react_native(root),
+        }
+    }
+}
+
+/// The Gradle wrapper among `[heavy] commands`, as the block names it: `./gradlew`, else
+/// `gradlew.bat`, as the command itself or its first word.
+fn gradle_wrapper(config: &ProjectConfig) -> Option<&'static str> {
+    let has = |wrapper: &str| {
+        config
+            .heavy_commands()
+            .iter()
+            .any(|command| command.split_whitespace().next() == Some(wrapper))
+    };
+    ["./gradlew", "gradlew.bat"]
+        .into_iter()
+        .find(|wrapper| has(wrapper))
+}
+
 /// The whole block, markers included, in LF line endings (what doctor compares with).
-pub fn block_text(config: &ProjectConfig) -> String {
-    block(config, "\n")
+pub fn block_text(config: &ProjectConfig, facts: Facts) -> String {
+    block(config, facts, "\n")
 }
 
 /// The block in `eol` line endings, so a CRLF file stays CRLF.
-pub fn block(config: &ProjectConfig, eol: &str) -> String {
+pub fn block(config: &ProjectConfig, facts: Facts, eol: &str) -> String {
     let mut lines: Vec<String> = vec![
         "## hostler".into(),
         String::new(),
@@ -50,9 +94,27 @@ pub fn block(config: &ProjectConfig, eol: &str) -> String {
         String::new(),
     ];
     let heavy = config.heavy_commands();
-    let mut heavy_line = "- Heavy builds: `hostler run --heavy -- <cmd>`, so they queue with the \
-                          other agents' work."
-        .to_string();
+    let wrapper = gradle_wrapper(config);
+    // A Gradle build queues as `gradle` (the heavy guide's kind); any other command as `other`.
+    let mut heavy_line = match wrapper {
+        Some(wrapper) => {
+            let others = heavy
+                .iter()
+                .any(|command| command.split_whitespace().next() != Some(wrapper));
+            let others = if others {
+                ", and `hostler run --heavy -- <cmd>` for the others"
+            } else {
+                ""
+            };
+            format!(
+                "- Heavy builds: `hostler run --heavy=gradle -- {wrapper} <task>`{others}, so they \
+                 queue with the other agents' work."
+            )
+        }
+        None => "- Heavy builds: `hostler run --heavy -- <cmd>`, so they queue with the other \
+                 agents' work."
+            .to_string(),
+    };
     if !heavy.is_empty() {
         let shown: Vec<&str> = heavy.iter().take(6).map(String::as_str).collect();
         heavy_line.push_str(&format!(" This project's: {}", shown.join(", ")));
@@ -61,12 +123,43 @@ pub fn block(config: &ProjectConfig, eol: &str) -> String {
         }
     }
     lines.push(heavy_line);
-    lines.push(
-        "- A device, for anything that installs or launches on a phone, emulator or simulator \
-         (`npx react-native run-android`, `./gradlew installDebug`): `hostler run --device \
-         <alias|auto:android> -- <cmd>`, or hold one first with `hostler hold device`."
-            .into(),
+    // A neutral install as the example; the hold names its selector (P6-L16, C-3). What builds
+    // with Gradle on the device queues as a heavy build too (C-4, and the Lead's ruling on the
+    // React Native example): React Native's Android run in a React Native project, the
+    // wrapper's install with a Gradle wrapper, as whole commands.
+    let mut device_line = "- A device, for anything that installs or launches on a phone, \
+                           emulator or simulator (`adb install <apk>`): `hostler run --device \
+                           <alias|auto:android> -- <cmd>`, or hold one first with `hostler hold \
+                           device <alias|auto:android>`."
+        .to_string();
+    let heavy_device =
+        |cmd: &str| format!("`hostler run --heavy=gradle --device <alias> -- {cmd}`");
+    // The React Native CLI ignores `ANDROID_SERIAL`: without its own `--device` it runs `adb
+    // reverse` and `am start` on every attached device, and without `--no-packager` it opens a
+    // Terminal window for Metro (P6 pilot F-1). Single quotes, so the agent's shell leaves
+    // `$ANDROID_SERIAL` for hostler to set.
+    let react_native = format!(
+        "{} (Metro started separately: `npx react-native start`)",
+        heavy_device(
+            "sh -c 'npx react-native run-android --device \"$ANDROID_SERIAL\" --no-packager'"
+        )
     );
+    match (facts.react_native, wrapper) {
+        (false, None) => {}
+        (true, None) => device_line.push_str(&format!(
+            " A React Native Android run builds with Gradle, so it queues as a heavy build too: \
+             {react_native}."
+        )),
+        (false, Some(wrapper)) => device_line.push_str(&format!(
+            " A Gradle install queues as a heavy build too: {}.",
+            heavy_device(&format!("{wrapper} installDebug"))
+        )),
+        (true, Some(wrapper)) => device_line.push_str(&format!(
+            " These build with Gradle, so they queue as heavy builds too: {react_native}, {}.",
+            heavy_device(&format!("{wrapper} installDebug"))
+        )),
+    }
+    lines.push(device_line);
     lines.push(
         "- A secret: `hostler run --secret <NAME> -- <cmd>`; ask for a missing one with \
          `hostler secret request <NAME> --reason \"<why>\"`."
@@ -177,12 +270,12 @@ pub fn find(text: &str) -> Result<Option<Span>, MarkerProblem> {
 }
 
 /// Whether `text` holds exactly the current block for `config`.
-pub fn is_current(text: &str, config: &ProjectConfig) -> Result<bool, MarkerProblem> {
+pub fn is_current(text: &str, config: &ProjectConfig, facts: Facts) -> Result<bool, MarkerProblem> {
     Ok(match find(text)? {
         None => false,
         Some(span) => {
             text[span.start..span.end].trim_end_matches(['\n', '\r'])
-                == block(config, line_ending(text)).trim_end_matches(['\n', '\r'])
+                == block(config, facts, line_ending(text)).trim_end_matches(['\n', '\r'])
         }
     })
 }
@@ -210,12 +303,13 @@ pub fn plan(
     root: &Path,
     detected: &Detected,
     config: &ProjectConfig,
+    facts: Facts,
     configured: bool,
 ) -> Result<Vec<Planned>, ConfigProblem> {
     let mut planned = Vec::new();
     if configured && !config.agents.docs.is_empty() {
         for rel in &config.agents.docs {
-            if let Some(entry) = plan_file(root, rel, config)? {
+            if let Some(entry) = plan_file(root, rel, config, facts)? {
                 planned.push(entry);
             }
         }
@@ -241,7 +335,7 @@ pub fn plan(
             }
             (_, AgentDocKind::SymlinkTo { .. } | AgentDocKind::Imports { .. }) => {}
             (path, AgentDocKind::File) => {
-                if let Some(entry) = plan_file(root, path, config)? {
+                if let Some(entry) = plan_file(root, path, config, facts)? {
                     planned.push(entry);
                 }
             }
@@ -253,7 +347,7 @@ pub fn plan(
             .agent_docs
             .iter()
             .any(|doc| doc.path == "AGENTS.md");
-    if !agents_md_planned && let Some(entry) = plan_file(root, "AGENTS.md", config)? {
+    if !agents_md_planned && let Some(entry) = plan_file(root, "AGENTS.md", config, facts)? {
         planned.push(entry);
     }
     Ok(planned)
@@ -264,6 +358,7 @@ fn plan_file(
     root: &Path,
     rel: &str,
     config: &ProjectConfig,
+    facts: Facts,
 ) -> Result<Option<Planned>, ConfigProblem> {
     let problem = |line: usize, message: String| ConfigProblem {
         line,
@@ -278,7 +373,7 @@ fn plan_file(
     let metadata = match std::fs::symlink_metadata(&path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            let text = block(config, "\n").into_bytes();
+            let text = block(config, facts, "\n").into_bytes();
             return Ok(Some(Planned {
                 change: DocsChange {
                     path: rel.to_string(),
@@ -328,7 +423,7 @@ fn plan_file(
         Err(_) => return Err(problem(1, "the file is not valid UTF-8".into())),
     };
     let eol = line_ending(text);
-    let block = block(config, eol);
+    let block = block(config, facts, eol);
     let (content, action) = match find(text).map_err(|e| problem(e.line, e.message))? {
         Some(span) => {
             let mut next = String::with_capacity(text.len() + block.len());
@@ -445,8 +540,9 @@ pub fn bring_current(
     root: &Path,
     rel: &str,
     config: &ProjectConfig,
+    facts: Facts,
 ) -> Result<Vec<String>, ConfigProblem> {
-    let Some(entry) = plan_file(root, rel, config)? else {
+    let Some(entry) = plan_file(root, rel, config, facts)? else {
         return Ok(Vec::new());
     };
     if entry.content.is_none() {
@@ -810,7 +906,7 @@ mod tests {
     #[test]
     fn the_block_is_short_and_has_only_placeholders() {
         let config = config();
-        let text = block_text(&config);
+        let text = block_text(&config, Facts::default());
         let body: Vec<&str> = text.lines().collect();
         assert!(body.len() <= MAX_LINES, "{} lines:\n{text}", body.len());
         assert_eq!(body.first(), Some(&BEGIN));
@@ -818,13 +914,25 @@ mod tests {
         assert!(text.contains("## hostler"));
 
         // The plan's phrases.
-        assert!(text.contains("hostler run --heavy -- <cmd>"), "{text}");
-        assert!(text.contains("./gradlew"), "{text}");
+        assert!(
+            text.contains(
+                "hostler run --heavy=gradle -- ./gradlew <task>`, and `hostler run --heavy -- \
+                 <cmd>` for the others"
+            ),
+            "{text}"
+        );
+        assert!(
+            text.contains("This project's: ./gradlew, pod install"),
+            "{text}"
+        );
         assert!(
             text.contains("hostler run --device <alias|auto:android>"),
             "{text}"
         );
-        assert!(text.contains("hostler hold device"), "{text}");
+        assert!(
+            text.contains("hostler hold device <alias|auto:android>"),
+            "{text}"
+        );
         assert!(
             text.contains("hostler run --secret <NAME> -- <cmd>"),
             "{text}"
@@ -852,6 +960,241 @@ mod tests {
         assert!(!text.contains("com.example.muse"), "{text}");
     }
 
+    /// The block's heavy and device lines for these `[heavy] commands` and facts.
+    fn lines_for(heavy: &[&str], react_native: bool) -> (String, String) {
+        let config = ProjectConfig {
+            heavy: heavy.iter().map(|c| (*c).to_owned()).collect(),
+            ..ProjectConfig::default()
+        };
+        let text = block_text(&config, Facts { react_native });
+        let line = |prefix: &str| {
+            text.lines()
+                .find(|line| line.starts_with(prefix))
+                .unwrap_or_else(|| panic!("no {prefix:?} line: {text}"))
+                .to_owned()
+        };
+        (line("- Heavy builds: "), line("- A device, "))
+    }
+
+    /// P6 F2: the heavy line names `--heavy=gradle` for a Gradle wrapper, and the device line's
+    /// examples are the project's: React Native's only with React Native, the wrapper's only
+    /// with one, else a neutral install.
+    #[test]
+    fn the_block_fits_the_project() {
+        const DEVICE: &str = "- A device, for anything that installs or launches on a phone, \
+                              emulator or simulator ({}): `hostler run --device \
+                              <alias|auto:android> -- <cmd>`, or hold one first with `hostler \
+                              hold device <alias|auto:android>`.";
+        let neutral = DEVICE.replace("{}", "`adb install <apk>`");
+        // With a Gradle wrapper, the whole Gradle install (P6-L16, C-4).
+        let gradle = |wrapper: &str| {
+            format!(
+                "{neutral} A Gradle install queues as a heavy build too: `hostler run \
+                 --heavy=gradle --device <alias> -- {wrapper} installDebug`."
+            )
+        };
+        // React Native's Android run builds with Gradle: heavy too (the Lead's ruling). It names
+        // the lease's serial and leaves Metro out, so it touches only that device (P6 F-1).
+        const RN: &str = "`hostler run --heavy=gradle --device <alias> -- sh -c 'npx \
+                          react-native run-android --device \"$ANDROID_SERIAL\" --no-packager'` \
+                          (Metro started separately: `npx react-native start`)";
+        assert!(RN.contains("run-android --device \"$ANDROID_SERIAL\""));
+        let react_native = format!(
+            "{neutral} A React Native Android run builds with Gradle, so it queues as a heavy \
+             build too: {RN}."
+        );
+        let both = format!(
+            "{neutral} These build with Gradle, so they queue as heavy builds too: {RN}, \
+             `hostler run --heavy=gradle --device <alias> -- ./gradlew installDebug`."
+        );
+        let other = "- Heavy builds: `hostler run --heavy -- <cmd>`, so they queue with the other \
+                     agents' work.";
+        // A Kotlin project: Gradle only.
+        assert_eq!(
+            lines_for(&["./gradlew"], false),
+            (
+                "- Heavy builds: `hostler run --heavy=gradle -- ./gradlew <task>`, so they queue \
+                 with the other agents' work. This project's: ./gradlew"
+                    .to_owned(),
+                gradle("./gradlew"),
+            )
+        );
+        // A Windows wrapper, as the command's first word.
+        assert_eq!(
+            lines_for(&["gradlew.bat assembleDebug"], false),
+            (
+                "- Heavy builds: `hostler run --heavy=gradle -- gradlew.bat <task>`, so they \
+                 queue with the other agents' work. This project's: gradlew.bat assembleDebug"
+                    .to_owned(),
+                gradle("gradlew.bat"),
+            )
+        );
+        // Both wrappers: `./gradlew` is named; `gradlew.bat` is one of the others.
+        assert_eq!(
+            lines_for(&["gradlew.bat", "./gradlew"], false).0,
+            "- Heavy builds: `hostler run --heavy=gradle -- ./gradlew <task>`, and `hostler run \
+             --heavy -- <cmd>` for the others, so they queue with the other agents' work. This \
+             project's: gradlew.bat, ./gradlew"
+        );
+        // React Native with its Android Gradle wrapper and the iOS commands.
+        assert_eq!(
+            lines_for(&["./gradlew", "pod install", "yarn install"], true),
+            (
+                "- Heavy builds: `hostler run --heavy=gradle -- ./gradlew <task>`, and `hostler \
+                 run --heavy -- <cmd>` for the others, so they queue with the other agents' work. \
+                 This project's: ./gradlew, pod install, yarn install"
+                    .to_owned(),
+                both,
+            )
+        );
+        // React Native without a wrapper among the heavy commands.
+        assert_eq!(
+            lines_for(&["pod install", "npm install"], true),
+            (
+                format!("{other} This project's: pod install, npm install"),
+                react_native,
+            )
+        );
+        // Neither: the neutral example; no heavy commands at all.
+        assert_eq!(
+            lines_for(&["cargo build"], false),
+            (
+                format!("{other} This project's: cargo build"),
+                neutral.clone(),
+            )
+        );
+        assert_eq!(lines_for(&[], false), (other.to_owned(), neutral.clone()));
+        // A system `gradle`, or a name that only starts like the wrapper, is not the wrapper.
+        assert_eq!(
+            lines_for(&["gradle build", "./gradlewx"], false),
+            (
+                format!("{other} This project's: gradle build, ./gradlewx"),
+                neutral.clone(),
+            )
+        );
+    }
+
+    /// C-3 (P6-L16): every `hostler …` command the block shows parses against the real CLI, with
+    /// its placeholders filled with sample values; in every shape the block takes.
+    #[test]
+    fn every_block_command_parses_against_the_cli() {
+        use clap::CommandFactory;
+
+        let samples = [
+            ("<alias|auto:android>", "pixel-9"),
+            ("<alias>", "pixel-9"),
+            ("<task>", "assembleDebug"),
+            ("<cmd>", "true"),
+            ("<NAME>", "API_KEY"),
+            ("\"<why>\"", "why"),
+        ];
+        let mut seen = 0;
+        for (heavy, react_native) in [
+            (&["./gradlew", "pod install"][..], false),
+            (&["gradlew.bat"][..], true),
+            (&["cargo build"][..], false),
+            (&[][..], true),
+        ] {
+            let config = ProjectConfig {
+                heavy: heavy.iter().map(|c| (*c).to_owned()).collect(),
+                ..ProjectConfig::default()
+            };
+            let text = block_text(&config, Facts { react_native });
+            // Every backticked span that is a hostler command, and the one written plainly.
+            let mut commands: Vec<String> = text
+                .split('`')
+                .skip(1)
+                .step_by(2)
+                .filter(|span| span.starts_with("hostler "))
+                .map(str::to_owned)
+                .collect();
+            assert!(
+                text.contains("list them with: hostler secret list"),
+                "{text}"
+            );
+            commands.push("hostler secret list".into());
+            for command in &commands {
+                for auto in [false, true] {
+                    let mut filled = command.clone();
+                    for (placeholder, sample) in samples {
+                        let sample = if auto && placeholder == "<alias|auto:android>" {
+                            "auto:android"
+                        } else {
+                            sample
+                        };
+                        filled = filled.replace(placeholder, sample);
+                    }
+                    assert!(!filled.contains('<'), "an unfilled placeholder: {filled}");
+                    let argv: Vec<&str> = filled.split_whitespace().collect();
+                    let parsed = crate::cli::Cli::command().try_get_matches_from(&argv);
+                    assert!(parsed.is_ok(), "{filled}: {}", parsed.unwrap_err());
+                    seen += 1;
+                }
+            }
+        }
+        assert!(seen >= 40, "{seen}");
+        // The check bites: the old shape, with no selector, does not parse.
+        let bare = crate::cli::Cli::command().try_get_matches_from(["hostler", "hold", "device"]);
+        assert_eq!(
+            bare.unwrap_err().kind(),
+            clap::error::ErrorKind::MissingRequiredArgument
+        );
+    }
+
+    /// The facts are part of the block: a block written for other facts is stale, and the plan
+    /// updates it (init's `updated`, doctor's `differs`).
+    #[test]
+    fn other_facts_make_the_block_stale() {
+        let config = config();
+        let (plain, rn) = (Facts::default(), Facts { react_native: true });
+        assert_ne!(block_text(&config, plain), block_text(&config, rn));
+        let written = block_text(&config, plain);
+        assert!(is_current(&written, &config, plain).unwrap());
+        assert!(!is_current(&written, &config, rn).unwrap());
+        let dir = tree(&[("AGENTS.md", &written)]);
+        let planned = plan(dir.path(), &detected(&[]), &config, rn, true).unwrap();
+        assert_eq!(planned.len(), 1);
+        assert_eq!(planned[0].change.action, DocsAction::Update);
+        assert_eq!(
+            planned[0].content.as_deref(),
+            Some(block_text(&config, rn).as_bytes())
+        );
+        let planned = plan(dir.path(), &detected(&[]), &config, plain, true).unwrap();
+        assert_eq!(planned[0].change.action, DocsAction::Unchanged);
+    }
+
+    /// Doctor's `Facts::read` and init's `Facts::of(detection)` agree on every init fixture,
+    /// so the two never disagree on `current`.
+    #[test]
+    fn doctor_reads_the_facts_init_detects() {
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/init");
+        let mut seen = Vec::new();
+        for entry in std::fs::read_dir(&fixtures).unwrap() {
+            let root = entry.unwrap().path();
+            if !root.is_dir() {
+                continue;
+            }
+            let read = Facts::read(&root);
+            assert_eq!(
+                read,
+                Facts::of(&crate::init::detect::detect(&root)),
+                "{}",
+                root.display()
+            );
+            seen.push((
+                root.file_name().unwrap().to_string_lossy().into_owned(),
+                read.react_native,
+            ));
+        }
+        seen.sort();
+        assert!(seen.contains(&("rn".to_owned(), true)), "{seen:?}");
+        assert!(seen.contains(&("kmp".to_owned(), false)), "{seen:?}");
+        assert!(seen.contains(&("node".to_owned(), false)), "{seen:?}");
+        // A missing root and a file are not React Native.
+        assert_eq!(Facts::read(&fixtures.join("absent")), Facts::default());
+        assert_eq!(Facts::read(&fixtures.join("README.md")), Facts::default());
+    }
+
     #[test]
     fn the_block_lists_at_most_six_heavy_commands() {
         let commands: Vec<String> = (0..9).map(|n| format!("make task{n}")).collect();
@@ -859,7 +1202,7 @@ mod tests {
             heavy: commands.clone(),
             ..ProjectConfig::default()
         };
-        let text = block_text(&config);
+        let text = block_text(&config, Facts::default());
         assert!(text.contains("make task0, make task1"), "{text}");
         assert!(!text.contains("make task6"), "{text}");
         assert!(text.contains("and 3 more"), "{text}");
@@ -874,13 +1217,13 @@ mod tests {
     fn a_missing_file_is_created_with_only_the_block() {
         let dir = tree(&[]);
         let config = config();
-        let planned = plan(dir.path(), &detected(&[]), &config, false).unwrap();
+        let planned = plan(dir.path(), &detected(&[]), &config, Facts::default(), false).unwrap();
         assert_eq!(planned.len(), 1);
         assert_eq!(planned[0].change.path, "AGENTS.md");
         assert_eq!(planned[0].change.action, DocsAction::Create);
         apply(dir.path(), &planned).unwrap();
         let text = std::fs::read_to_string(dir.path().join("AGENTS.md")).unwrap();
-        assert_eq!(text, block_text(&config));
+        assert_eq!(text, block_text(&config, Facts::default()));
     }
 
     #[test]
@@ -890,6 +1233,7 @@ mod tests {
             dir.path(),
             &detected(&[("AGENTS.md", AgentDocKind::File)]),
             &config(),
+            Facts::default(),
             false,
         )
         .unwrap();
@@ -898,7 +1242,7 @@ mod tests {
         let text = std::fs::read_to_string(dir.path().join("AGENTS.md")).unwrap();
         let expected = format!(
             "# muse\n\nA synthetic checkout.\n\n{}",
-            block_text(&config())
+            block_text(&config(), Facts::default())
         );
         assert_eq!(text, expected);
     }
@@ -910,12 +1254,16 @@ mod tests {
             dir.path(),
             &detected(&[("AGENTS.md", AgentDocKind::File)]),
             &config(),
+            Facts::default(),
             false,
         )
         .unwrap();
         apply(dir.path(), &planned).unwrap();
         let text = std::fs::read_to_string(dir.path().join("AGENTS.md")).unwrap();
-        assert_eq!(text, format!("# muse\n\n{}", block_text(&config())));
+        assert_eq!(
+            text,
+            format!("# muse\n\n{}", block_text(&config(), Facts::default()))
+        );
     }
 
     #[test]
@@ -929,13 +1277,14 @@ mod tests {
             dir.path(),
             &detected(&[("AGENTS.md", AgentDocKind::File)]),
             &config,
+            Facts::default(),
             false,
         )
         .unwrap();
         assert_eq!(planned[0].change.action, DocsAction::Update);
         apply(dir.path(), &planned).unwrap();
         let after = std::fs::read_to_string(dir.path().join("AGENTS.md")).unwrap();
-        let block = block(&config, "\r\n");
+        let block = block(&config, Facts::default(), "\r\n");
         assert_eq!(
             after,
             format!("# muse\r\n\r\nUser notes above.\r\n\r\n{block}\r\nUser notes below.\r\n")
@@ -949,6 +1298,7 @@ mod tests {
             dir.path(),
             &detected(&[("AGENTS.md", AgentDocKind::File)]),
             &config,
+            Facts::default(),
             false,
         )
         .unwrap();
@@ -960,12 +1310,13 @@ mod tests {
     fn a_block_at_the_end_keeps_its_newline() {
         let dir = tree(&[]);
         let config = config();
-        let before = format!("# muse\n\n{}", block_text(&config));
+        let before = format!("# muse\n\n{}", block_text(&config, Facts::default()));
         std::fs::write(dir.path().join("AGENTS.md"), &before).unwrap();
         let planned = plan(
             dir.path(),
             &detected(&[("AGENTS.md", AgentDocKind::File)]),
             &config,
+            Facts::default(),
             false,
         )
         .unwrap();
@@ -1000,6 +1351,7 @@ mod tests {
                 dir.path(),
                 &detected(&[("AGENTS.md", AgentDocKind::File)]),
                 &config,
+                Facts::default(),
                 false,
             )
             .expect_err("broken markers");
@@ -1035,7 +1387,7 @@ mod tests {
             },
         ] {
             let detected = detected(&[("AGENTS.md", AgentDocKind::File), ("CLAUDE.md", kind)]);
-            let planned = plan(dir.path(), &detected, &config, false).unwrap();
+            let planned = plan(dir.path(), &detected, &config, Facts::default(), false).unwrap();
             let claude = planned
                 .iter()
                 .find(|entry| entry.change.path == "CLAUDE.md")
@@ -1067,6 +1419,7 @@ mod tests {
                 ),
             ]),
             &config,
+            Facts::default(),
             false,
         )
         .unwrap();
@@ -1092,6 +1445,7 @@ mod tests {
             dir.path(),
             &detected(&[("AGENTS.md", AgentDocKind::File)]),
             &config,
+            Facts::default(),
             true,
         )
         .unwrap();
@@ -1110,6 +1464,7 @@ mod tests {
                 dir.path(),
                 &detected(&[("CLAUDE.md", AgentDocKind::File)]),
                 &ProjectConfig::default(),
+                Facts::default(),
                 false,
             )
             .unwrap();
@@ -1145,7 +1500,7 @@ mod tests {
                 },
                 ..ProjectConfig::default()
             };
-            let found = plan(dir.path(), &detected(&[]), &config, true)
+            let found = plan(dir.path(), &detected(&[]), &config, Facts::default(), true)
                 .expect_err("a symlinked parent must be refused");
             assert!(found.message.contains(rel), "{found:?}");
             assert!(found.message.contains("symlink"), "{found:?}");
@@ -1171,7 +1526,7 @@ mod tests {
             },
             ..ProjectConfig::default()
         };
-        let planned = plan(dir.path(), &detected(&[]), &config, true).unwrap();
+        let planned = plan(dir.path(), &detected(&[]), &config, Facts::default(), true).unwrap();
         assert_eq!(planned[0].change.action, DocsAction::Create);
         std::os::unix::fs::symlink(outside.path(), dir.path().join("docs")).unwrap();
 
@@ -1191,7 +1546,7 @@ mod tests {
             },
             ..ProjectConfig::default()
         };
-        let planned = plan(dir.path(), &detected(&[]), &config, true).unwrap();
+        let planned = plan(dir.path(), &detected(&[]), &config, Facts::default(), true).unwrap();
         assert_eq!(planned[0].change.action, DocsAction::Insert);
         std::fs::remove_file(dir.path().join("AGENTS.md")).unwrap();
         std::os::unix::fs::symlink(&outside_file, dir.path().join("AGENTS.md")).unwrap();
@@ -1205,7 +1560,7 @@ mod tests {
     fn a_symlinked_file_is_never_written_even_by_bring_current() {
         let dir = tree(&[("real.md", "# real\n")]);
         std::os::unix::fs::symlink("real.md", dir.path().join("AGENTS.md")).unwrap();
-        let written = bring_current(dir.path(), "AGENTS.md", &config()).unwrap();
+        let written = bring_current(dir.path(), "AGENTS.md", &config(), Facts::default()).unwrap();
         assert!(written.is_empty(), "{written:?}");
         assert_eq!(
             std::fs::read_to_string(dir.path().join("real.md")).unwrap(),
@@ -1218,14 +1573,14 @@ mod tests {
         let dir = tree(&[("AGENTS.md", "# muse\n")]);
         let config = config();
         assert_eq!(
-            bring_current(dir.path(), "AGENTS.md", &config).unwrap(),
+            bring_current(dir.path(), "AGENTS.md", &config, Facts::default()).unwrap(),
             ["AGENTS.md"]
         );
         let text = std::fs::read_to_string(dir.path().join("AGENTS.md")).unwrap();
-        assert!(is_current(&text, &config).unwrap());
+        assert!(is_current(&text, &config, Facts::default()).unwrap());
         assert!(text.contains("## hostler"), "{text}");
         assert!(
-            bring_current(dir.path(), "AGENTS.md", &config)
+            bring_current(dir.path(), "AGENTS.md", &config, Facts::default())
                 .unwrap()
                 .is_empty()
         );
@@ -1246,7 +1601,7 @@ mod tests {
         ] {
             let link = holder.path().join(name);
             std::os::unix::fs::symlink(target, &link).unwrap();
-            let found = bring_current(&link, "AGENTS.md", &config())
+            let found = bring_current(&link, "AGENTS.md", &config(), Facts::default())
                 .expect_err("a symlinked root must be refused");
             assert!(found.message.contains("root is a symlink"), "{found:?}");
             assert_eq!(
@@ -1292,7 +1647,7 @@ mod tests {
         refused.push(absolute);
         let dir = tree(&[("AGENTS.md", "# muse\n")]);
         for rel in &refused {
-            match bring_current(dir.path(), rel, &config()) {
+            match bring_current(dir.path(), rel, &config(), Facts::default()) {
                 Ok(written) => panic!("{rel:?} was accepted: {written:?}"),
                 Err(found) => assert!(
                     found.message.contains("relative path"),
@@ -1316,7 +1671,7 @@ mod tests {
         let user_file = dir.path().join(".AGENTS.md.hostler-tmp");
         std::fs::write(&user_file, "user data\n").unwrap();
         assert_eq!(
-            bring_current(dir.path(), "AGENTS.md", &config()).unwrap(),
+            bring_current(dir.path(), "AGENTS.md", &config(), Facts::default()).unwrap(),
             ["AGENTS.md"]
         );
         assert_eq!(
@@ -1378,6 +1733,7 @@ mod tests {
             dir.path(),
             &detected(&[("AGENTS.md", AgentDocKind::File)]),
             &config,
+            Facts::default(),
             false,
         )
         .unwrap();
@@ -1427,6 +1783,7 @@ mod tests {
             dir.path(),
             &detected(&[("AGENTS.md", AgentDocKind::File)]),
             &config,
+            Facts::default(),
             false,
         )
         .expect_err("a read-only docs file");
@@ -1444,6 +1801,7 @@ mod tests {
             dir.path(),
             &detected(&[("AGENTS.md", AgentDocKind::File)]),
             &config,
+            Facts::default(),
             false,
         )
         .unwrap();
@@ -1467,7 +1825,7 @@ mod tests {
         let path = dir.path().join("AGENTS.md");
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
         assert_eq!(
-            bring_current(dir.path(), "AGENTS.md", &config()).unwrap(),
+            bring_current(dir.path(), "AGENTS.md", &config(), Facts::default()).unwrap(),
             ["AGENTS.md"]
         );
         assert_eq!(
@@ -1488,7 +1846,7 @@ mod tests {
         std::os::unix::fs::symlink(real.path(), holder.path().join("link")).unwrap();
         let root = holder.path().join("link/checkout");
         assert_eq!(
-            bring_current(&root, "AGENTS.md", &config()).unwrap(),
+            bring_current(&root, "AGENTS.md", &config(), Facts::default()).unwrap(),
             ["AGENTS.md"]
         );
         let written = std::fs::canonicalize(real.path().join("checkout/AGENTS.md")).unwrap();
@@ -1507,17 +1865,27 @@ mod tests {
     #[test]
     fn is_current_reads_the_rendered_block() {
         let config = config();
-        let text = block_text(&config);
-        assert!(is_current(&text, &config).unwrap());
-        assert!(!is_current("# muse\n", &config).unwrap());
-        assert!(!is_current("", &config).unwrap());
+        let text = block_text(&config, Facts::default());
+        assert!(is_current(&text, &config, Facts::default()).unwrap());
+        assert!(!is_current("# muse\n", &config, Facts::default()).unwrap());
+        assert!(!is_current("", &config, Facts::default()).unwrap());
         // The same block in a CRLF file is current there.
-        assert!(is_current(&block(&config, "\r\n"), &config).unwrap());
+        assert!(
+            is_current(
+                &block(&config, Facts::default(), "\r\n"),
+                &config,
+                Facts::default()
+            )
+            .unwrap()
+        );
     }
 
     #[test]
     fn a_rendered_config_round_trips_through_the_block() {
         let rendered: ProjectConfig = parse(&render(&config())).unwrap();
-        assert_eq!(block_text(&rendered), block_text(&config()));
+        assert_eq!(
+            block_text(&rendered, Facts::default()),
+            block_text(&config(), Facts::default())
+        );
     }
 }

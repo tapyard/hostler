@@ -42,6 +42,7 @@ use super::{
     CANNOT_RUN, Ended, GATE_CANCEL, GATE_CLOSED, GATE_INTERRUPTED, GATE_OPEN, GateDecision, Group,
     TOKEN_ENV, Wake, gate_decision, read_gate, supervise,
 };
+use crate::cli::output::errln;
 use crate::cli::secret_run::ChildIo;
 use crate::procs::{ProcessIdentity, ProcessTable, RunGroup, identity_of};
 
@@ -375,7 +376,7 @@ pub fn gate_main(handle: u64, job: Option<&str>, argv: &[OsString]) -> i32 {
     // SAFETY: a handler routine with the signature the API requires, added for this process.
     unsafe { SetConsoleCtrlHandler(Some(note_ctrl), 1) };
     if handle == 0 {
-        eprintln!("[hostler] __gate: no gate handle");
+        errln!("[hostler] __gate: no gate handle");
         return GATE_CLOSED;
     }
     // SAFETY: the wrapper passed the read end of its gate pipe, inherited by this process and
@@ -396,7 +397,7 @@ pub fn gate_main(handle: u64, job: Option<&str>, argv: &[OsString]) -> i32 {
     let mut child = match Command::new(program).args(args).spawn() {
         Ok(child) => child,
         Err(error) => {
-            eprintln!(
+            errln!(
                 "[hostler] cannot run {}: {error}",
                 program.to_string_lossy()
             );
@@ -432,7 +433,7 @@ pub fn gate_main(handle: u64, job: Option<&str>, argv: &[OsString]) -> i32 {
     match child.wait() {
         Ok(status) => status.code().unwrap_or(1),
         Err(error) => {
-            eprintln!(
+            errln!(
                 "[hostler] waiting for {} failed: {error}",
                 program.to_string_lossy()
             );
@@ -456,7 +457,7 @@ pub fn let_service_observe_self() {
 /// affected (the service may judge it dead and reap it).
 fn observable(handle: HANDLE, access: u32, what: &str) {
     if let Err(e) = grant_current_user(handle, access) {
-        eprintln!(
+        errln!(
             "[hostler] Warning: cannot let the hostler service observe {what} ({e:#}); an \
              elevated run may be judged gone."
         );

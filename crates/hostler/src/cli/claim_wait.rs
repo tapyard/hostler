@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 use tokio::time::Instant as TokioInstant;
 
+use crate::cli::output::errln;
 use crate::cli::{spawn, takeover, wait};
 use crate::client::Client;
 use crate::contract::claims::FORCE_SENTENCE;
@@ -153,7 +154,7 @@ async fn run(
                     outcome = next;
                     continue;
                 }
-                eprintln!("{}", claim_busy_line(text, &blockers, unknown.as_deref()));
+                errln!("{}", claim_busy_line(text, &blockers, unknown.as_deref()));
                 return Err(Gave::Busy { position, of });
             }
             other => return decided(other, text.display),
@@ -447,7 +448,7 @@ async fn wait_queued(
             } else {
                 None
             };
-            eprintln!(
+            errln!(
                 "{}",
                 claim_wait_line(
                     text,

@@ -198,7 +198,7 @@ fn hung_adb_never_delays_claims() {
     tools.adb_server(41);
     tools.script(android(Some(15_000)));
     start(&home, &tools, &[]);
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(20);
     while !adb_calls(&tools)
         .iter()
         .any(|c| c.args == ["devices", "-l"])

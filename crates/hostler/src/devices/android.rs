@@ -804,7 +804,14 @@ fn parse_device_time(text: &str) -> Option<i64> {
 }
 
 /// A civil date as Unix milliseconds (Hinnant's `days_from_civil`).
-fn civil_ms(year: i64, month: u32, day: u32, hour: u32, minute: u32, second: u32) -> i64 {
+pub(crate) fn civil_ms(
+    year: i64,
+    month: u32,
+    day: u32,
+    hour: u32,
+    minute: u32,
+    second: u32,
+) -> i64 {
     let year = if month <= 2 { year - 1 } else { year };
     let era = if year >= 0 { year } else { year - 399 } / 400;
     let year_of_era = year - era * 400;

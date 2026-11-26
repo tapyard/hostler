@@ -7,7 +7,7 @@ use std::time::Duration;
 use clap::Args;
 
 use crate::cli::devices::{device_status_line, print_problems};
-use crate::cli::output::{print_error, report};
+use crate::cli::output::{errln, outln, print_error, report};
 use crate::client::Client;
 use crate::contract::claims::{
     Claim, ClaimKind, HoldBinding, Overview, ResourceKind, ResourceState,
@@ -37,7 +37,7 @@ pub fn main(args: StatusArgs) -> ExitCode {
     {
         Ok(runtime) => runtime,
         Err(e) => {
-            eprintln!("[hostler] cannot start the async runtime: {e}");
+            errln!("[hostler] cannot start the async runtime: {e}");
             return ExitCode::FAILURE;
         }
     };
@@ -59,7 +59,7 @@ pub fn main(args: StatusArgs) -> ExitCode {
                 let devices = collect_devices().await.ok();
                 print_overview(&overview, devices.as_ref());
                 if let Some(line) = local_workspace_line().await {
-                    println!("{line}");
+                    outln!("{line}");
                 }
                 ExitCode::SUCCESS
             }
@@ -128,7 +128,7 @@ fn internal(message: String) -> HostlerError {
 fn print_overview(overview: &Overview, devices: Option<&DevicesSnapshot>) {
     let heavy = &overview.heavy;
     let running = heavy.running.len() + heavy.foreign_running.len();
-    println!(
+    outln!(
         "Heavy queue: capacity {}, {running} running, {} waiting.",
         heavy.capacity,
         heavy.waiting.len()
@@ -144,7 +144,7 @@ fn print_overview(overview: &Overview, devices: Option<&DevicesSnapshot>) {
                 .find(|d| d.resource == state.resource.id)
             {
                 Some(info) if info.registered => {
-                    println!(
+                    outln!(
                         "{}",
                         device_status_line(info, Some(state), now, &snapshot.tools)
                     );
@@ -156,7 +156,7 @@ fn print_overview(overview: &Overview, devices: Option<&DevicesSnapshot>) {
                 None => {}
             }
         }
-        println!("{}", resource_line(state));
+        outln!("{}", resource_line(state));
     }
     if let Some(snapshot) = devices {
         let new_physical = snapshot
@@ -165,13 +165,13 @@ fn print_overview(overview: &Overview, devices: Option<&DevicesSnapshot>) {
             .filter(|d| !d.registered && d.kind == crate::contract::devices::DeviceKind::Physical)
             .count();
         if new_physical == 1 {
-            println!("1 new device: hostler devices list shows it");
+            outln!("1 new device: hostler devices list shows it");
         } else if new_physical > 1 {
-            println!("{new_physical} new devices: hostler devices list shows them");
+            outln!("{new_physical} new devices: hostler devices list shows them");
         }
         print_problems(snapshot);
     }
-    println!("Secrets: {}.", lock_word(overview.secrets.state));
+    outln!("Secrets: {}.", lock_word(overview.secrets.state));
 }
 
 fn lock_word(state: LockState) -> &'static str {

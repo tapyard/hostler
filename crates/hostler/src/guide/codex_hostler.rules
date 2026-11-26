@@ -20,9 +20,14 @@ prefix_rule(
     justification = "hostler reaches its per-user service over a Unix socket the sandbox blocks",
 )
 prefix_rule(
-    pattern = ["hostler", "queue", ["history", "--json"]],
+    pattern = ["hostler", "queue"],
     decision = "allow",
     justification = "hostler reaches its per-user service over a Unix socket the sandbox blocks",
+)
+prefix_rule(
+    pattern = ["hostler", "queue", ["withdraw", "release", "capacity", "stop"]],
+    decision = "prompt",
+    justification = "this changes the machine-wide queue: the operator decides",
 )
 prefix_rule(
     pattern = ["hostler", "secret", ["status", "list", "request", "requests"]],

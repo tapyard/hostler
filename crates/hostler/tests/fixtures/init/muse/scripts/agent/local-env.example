@@ -1,0 +1,10 @@
+# Template of `.env.local`: copy it to the main checkout's root as `.env.local` (git-ignored) and
+# fill it in. Never commit or print the keys.
+
+# The developer's Jackett: integration and end-to-end tests (`:desktopApp:e2eTest`).
+JACKETT_URL=
+JACKETT_API_KEY=
+
+# The private RuTracker index (`tools/rt-index`, Torznab): the UI end-to-end test and the app preset.
+RT_INDEX_URL=
+RT_INDEX_API_KEY=

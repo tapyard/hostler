@@ -84,9 +84,14 @@ prefix_rule(
     justification = "hostler reaches its per-user service over a Unix socket the sandbox blocks",
 )
 prefix_rule(
-    pattern = ["hostler", "queue", ["history", "--json"]],
+    pattern = ["hostler", "queue"],
     decision = "allow",
     justification = "hostler reaches its per-user service over a Unix socket the sandbox blocks",
+)
+prefix_rule(
+    pattern = ["hostler", "queue", ["withdraw", "release", "capacity", "stop"]],
+    decision = "prompt",
+    justification = "this changes the machine-wide queue: the operator decides",
 )
 prefix_rule(
     pattern = ["hostler", "secret", ["status", "list", "request", "requests"]],
@@ -109,14 +114,17 @@ It allows hostler's agent-facing commands and nothing else. With the rule in pla
 
 - The agent calls plain `hostler` commands: `hostler status`, `hostler hold screen`,
   `hostler guide`, `hostler init`, `hostler doctor`, `hostler devices list`,
-  `hostler account request`, `hostler queue --json` and the rest of the list above. They run
+  `hostler account request`, `hostler queue` and the rest of the list above. They run
   outside the sandbox and reach the service with no prompt.
 - A command with an environment prefix (`HOSTLER_HOME=… hostler …`), a `cd … &&`, a pipe, a `;`,
   a redirection, a substitution or a glob is not matched: the whole command stays sandboxed and
   answers `sandbox_denied`. Put `HOSTLER_HOME` in the environment instead of on the command line.
 - Read the project with `hostler project list` and `hostler status`, and the queue with
-  `hostler queue --json`. Bare `hostler project` stays sandboxed on purpose: a rule for it would
-  also cover `hostler project approve`.
+  `hostler queue` or `hostler queue --json`. Bare `hostler project` stays sandboxed on purpose: a
+  rule for it would also cover `hostler project approve`.
+- The `hostler queue` rule covers the whole command, so a second rule makes its changes
+  (`withdraw`, `release`, `capacity`, `stop`) a `prompt`: where both match, Codex takes the
+  stricter one and asks the person first.
 - `hostler service install` is not in the rule. It replaces the OS registration and restarts the
   service (when forced, over live work), so under Codex a person runs it (or a session outside
   the sandbox). A sandboxed agent that tries it gets `sandbox_denied`; when

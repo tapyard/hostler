@@ -7,6 +7,7 @@ use std::process::ExitCode;
 
 use zeroize::Zeroizing;
 
+use crate::cli::output::{errln, outln};
 use crate::cli::secrets::{call, current_project, internal, report_error, values_are_arguments};
 use crate::cli::tty::{self, Tty};
 use crate::contract::HostlerError;
@@ -42,7 +43,7 @@ fn run(file: PathBuf, overwrite: bool, delete: bool) -> Result<ExitCode, Hostler
         Ok(entries) => entries,
         Err(problems) => {
             for problem in problems {
-                eprintln!(
+                errln!(
                     "{shown}:{}: {}",
                     problem.line,
                     sanitize_for_terminal(&problem.message)
@@ -68,10 +69,10 @@ fn run(file: PathBuf, overwrite: bool, delete: bool) -> Result<ExitCode, Hostler
     };
     let outcome = call::<ImportOutcome>(Request::SecretImport(request))?;
     for name in &outcome.stored {
-        println!("stored {name}");
+        outln!("stored {name}");
     }
     if !outcome.answered_requests.is_empty() {
-        println!(
+        outln!(
             "answered request(s) {}",
             outcome.answered_requests.join(", ")
         );
@@ -87,9 +88,7 @@ fn run(file: PathBuf, overwrite: bool, delete: bool) -> Result<ExitCode, Hostler
             delete_file(&file, &shown)?;
         }
     } else {
-        eprintln!(
-            "[hostler] {shown} still holds the values in clear; delete it when you are done."
-        );
+        errln!("[hostler] {shown} still holds the values in clear; delete it when you are done.");
     }
     Ok(ExitCode::SUCCESS)
 }

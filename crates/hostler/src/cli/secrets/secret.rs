@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use zeroize::Zeroizing;
 
-use crate::cli::output::report;
+use crate::cli::output::{errln, outln, report};
 use crate::cli::secrets::{
     call, checked_name, current_project, internal, report_error, target_project,
     values_are_arguments,
@@ -89,9 +89,9 @@ fn run_set(name: String) -> Result<ExitCode, HostlerError> {
         name,
         value,
     }))?;
-    println!("stored {}", outcome.name);
+    outln!("stored {}", outcome.name);
     if !outcome.answered_requests.is_empty() {
-        println!(
+        outln!(
             "answered request(s) {}",
             outcome.answered_requests.join(", ")
         );
@@ -164,7 +164,7 @@ fn run_share(name: String, to: String) -> Result<ExitCode, HostlerError> {
         sanitize_for_terminal(&target.name)
     );
     if !tty.confirm_typed(&prompt, &target.name)? {
-        eprintln!("[hostler] the name did not match; nothing was shared");
+        errln!("[hostler] the name did not match; nothing was shared");
         return Ok(ExitCode::FAILURE);
     }
     call::<Value>(Request::SecretShare(Share {
@@ -172,7 +172,7 @@ fn run_share(name: String, to: String) -> Result<ExitCode, HostlerError> {
         name: name.clone(),
         to_project_id: target.id.clone(),
     }))?;
-    println!("shared {name} with {}", sanitize_for_terminal(&target.name));
+    outln!("shared {name} with {}", sanitize_for_terminal(&target.name));
     Ok(ExitCode::SUCCESS)
 }
 
@@ -195,7 +195,7 @@ fn run_unshare(name: String, to: String) -> Result<ExitCode, HostlerError> {
         sanitize_for_terminal(&target.name)
     );
     if !tty.confirm(&prompt)? {
-        eprintln!("[hostler] nothing was unshared");
+        errln!("[hostler] nothing was unshared");
         return Ok(ExitCode::FAILURE);
     }
     call::<Value>(Request::SecretUnshare(Share {
@@ -203,7 +203,7 @@ fn run_unshare(name: String, to: String) -> Result<ExitCode, HostlerError> {
         name: name.clone(),
         to_project_id: target.id.clone(),
     }))?;
-    println!(
+    outln!(
         "stopped sharing {name} with {}",
         sanitize_for_terminal(&target.name)
     );
@@ -216,35 +216,37 @@ fn print_status(status: &SecretsStatus) {
         LockState::Locked => "locked",
         LockState::Unlocked => "unlocked",
     };
-    println!("secrets: {state}");
-    println!("  database: {}", sanitize_for_terminal(&status.database));
+    outln!("secrets: {state}");
+    outln!("  database: {}", sanitize_for_terminal(&status.database));
     match &status.key_file {
-        Some(key_file) => println!("  key file: {}", sanitize_for_terminal(key_file)),
-        None => println!("  key file: none"),
+        Some(key_file) => outln!("  key file: {}", sanitize_for_terminal(key_file)),
+        None => outln!("  key file: none"),
     }
-    println!("  pending requests: {}", status.pending_requests);
+    outln!("  pending requests: {}", status.pending_requests);
     for file in &status.preserved_files {
-        println!("  kept after a conflict: {}", sanitize_for_terminal(file));
+        outln!("  kept after a conflict: {}", sanitize_for_terminal(file));
     }
 }
 
 fn print_list(list: &SecretList) {
-    println!(
+    outln!(
         "{} ({})",
         sanitize_for_terminal(&list.project.name),
         sanitize_for_terminal(&list.project.common_dir)
     );
-    let width = list
-        .secrets
-        .iter()
-        .map(|secret| secret.name.len())
-        .max()
-        .unwrap_or(0)
-        .max("NAME".len());
-    println!(
-        "{:<width$}  {:<7}  {:<12}  PURPOSE",
-        "NAME", "STATE", "SOURCE"
-    );
+    for line in list_lines(list) {
+        outln!("{line}");
+    }
+}
+
+/// The table under the project line; each column as wide as its content (P6 F-4).
+fn list_lines(list: &SecretList) -> Vec<String> {
+    let mut rows = vec![vec![
+        "NAME".to_owned(),
+        "STATE".to_owned(),
+        "SOURCE".to_owned(),
+        "PURPOSE".to_owned(),
+    ]];
     for secret in &list.secrets {
         let state = match secret.state {
             SecretState::Set => "set",
@@ -263,12 +265,13 @@ fn print_list(list: &SecretList) {
             .map(sanitize_for_terminal)
             .unwrap_or_default();
         let name = sanitize_for_terminal(&secret.name);
-        println!("{name:<width$}  {state:<7}  {source:<12}  {purpose}");
+        rows.push(vec![name, state.to_owned(), source, purpose]);
     }
+    crate::cli::output::columns(&rows)
 }
 
 fn print_removal(outcome: &RemoveOutcome) {
-    println!(
+    outln!(
         "{}",
         if outcome.removed {
             "removed"
@@ -281,6 +284,59 @@ fn print_removal(outcome: &RemoveOutcome) {
 #[cfg(test)]
 mod tests {
     use super::read_value_from;
+
+    /// P6 F-4: a long SOURCE widens its column, so PURPOSE stays in line.
+    #[test]
+    fn list_columns_size_to_their_content() {
+        use crate::contract::secrets::{
+            ProjectInfo, SecretInfo, SecretList, SecretSource, SecretState,
+        };
+        let secret = |name: &str, state, source, purpose: Option<&str>| SecretInfo {
+            name: name.into(),
+            purpose: purpose.map(Into::into),
+            declared: true,
+            state,
+            source,
+        };
+        let list = SecretList {
+            project: ProjectInfo {
+                id: "p1".into(),
+                name: "muse-pilot-b".into(),
+                common_dir: "/work/b/.git".into(),
+                approved: true,
+                group_uuid: None,
+                created_at_ms: 0,
+                approved_at_ms: None,
+            },
+            secrets: vec![
+                secret(
+                    "JACKETT_API_KEY",
+                    SecretState::Set,
+                    Some(SecretSource::SharedFrom {
+                        project_id: "p0".into(),
+                        project: "muse-pilot-a".into(),
+                    }),
+                    Some("the torrent search key"),
+                ),
+                secret(
+                    "RT_INDEX_URL",
+                    SecretState::Missing,
+                    None,
+                    Some("the index"),
+                ),
+                secret("X", SecretState::Set, Some(SecretSource::Own), None),
+            ],
+        };
+        assert_eq!(
+            super::list_lines(&list),
+            [
+                "NAME             STATE    SOURCE                    PURPOSE",
+                "JACKETT_API_KEY  set      shared from muse-pilot-a  the torrent search key",
+                "RT_INDEX_URL     missing  -                         the index",
+                "X                set      own",
+            ]
+        );
+    }
     use crate::secrets::MAX_VALUE_BYTES;
 
     fn read(input: &[u8]) -> Option<usize> {

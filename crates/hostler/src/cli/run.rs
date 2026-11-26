@@ -34,6 +34,7 @@ use tokio::time::Instant as TokioInstant;
 use super::secret_run::{self, ChildIo, EXIT_REFUSED};
 use super::spawn::{self, Group, TOKEN_ENV};
 use super::wait::{self, Holder, WaitStatus};
+use crate::cli::output::errln;
 use crate::client::Client;
 use crate::contract::heavy::{
     AcquireOutcome, HeavyAcquire, HeavyEntry, HeavyOutcome, HeavyRelease, HeavyStarted,
@@ -122,7 +123,8 @@ pub struct RunArgs {
     #[arg(long, value_name = "TOKEN", requires = "force")]
     pub(crate) confirmation: Option<String>,
     /// Minutes to wait in all, for every claim and the slot (fractions allowed; 0 = no limit).
-    /// Default: 5 with --screen, --account or --device, else $HOSTLER_HEAVY_MAX_WAIT, else 60.
+    /// Default: with --heavy, $HOSTLER_HEAVY_MAX_WAIT, else 60; else 5 (--screen, --account or
+    /// --device alone).
     #[arg(long, value_name = "MIN", value_parser = parse_minutes, requires = "waits")]
     pub(crate) max_wait: Option<f64>,
     /// Exit 75 at once instead of waiting when a resource or the slot is busy.
@@ -160,15 +162,22 @@ fn parse_minutes(s: &str) -> Result<f64, String> {
     }
 }
 
-/// `None` = no limit. A run with a claim waits 5 minutes by default (D7), a heavy-only run
-/// $HOSTLER_HEAVY_MAX_WAIT, else 60.
-fn max_wait(cli: Option<f64>, claims: bool) -> Result<Option<Duration>, String> {
-    if claims {
+/// `None` = no limit. An explicit `--max-wait` wins. A run with `--heavy` waits
+/// $HOSTLER_HEAVY_MAX_WAIT, else 60, with or without claims: the one deadline also covers the slot,
+/// which a long build can hold (P6 F1). A claim run without `--heavy` waits 5 minutes (D7).
+/// `env` is $HOSTLER_HEAVY_MAX_WAIT as read; it is parsed only when it is the default.
+fn max_wait(
+    cli: Option<f64>,
+    heavy: bool,
+    claims: bool,
+    env: Result<String, std::env::VarError>,
+) -> Result<Option<Duration>, String> {
+    if claims && !heavy {
         return Ok(super::claim_wait::max_wait(cli));
     }
     let minutes = match cli {
         Some(m) => m,
-        None => match std::env::var(MAX_WAIT_ENV) {
+        None => match env {
             Ok(v) => parse_minutes(&v).map_err(|e| format!("{MAX_WAIT_ENV}: {e}"))?,
             Err(std::env::VarError::NotPresent) => DEFAULT_MAX_WAIT_MIN,
             Err(e) => return Err(format!("{MAX_WAIT_ENV}: {e}")),
@@ -240,10 +249,11 @@ pub fn main(args: RunArgs) -> i32 {
         crate::service::harden::harden_value_holder();
     }
     let claims = args.screen || args.account.is_some() || args.device.is_some();
-    let max_wait = match max_wait(args.max_wait, claims) {
+    let env = std::env::var(MAX_WAIT_ENV);
+    let max_wait = match max_wait(args.max_wait, args.heavy.is_some(), claims, env) {
         Ok(m) => m,
         Err(e) => {
-            eprintln!("[hostler] {e}");
+            errln!("[hostler] {e}");
             return EXIT_USAGE;
         }
     };
@@ -253,7 +263,7 @@ pub fn main(args: RunArgs) -> i32 {
     {
         Ok(runtime) => runtime,
         Err(e) => {
-            eprintln!("[hostler] cannot start the async runtime: {e}");
+            errln!("[hostler] cannot start the async runtime: {e}");
             return 1;
         }
     };
@@ -334,6 +344,12 @@ async fn run(args: RunArgs, max_wait: Option<Duration>) -> i32 {
             .await;
         }
     }
+    // F-7 (P6-L19): a heavy run identifies its workspace the way a claim, a hold and
+    // `hostler workspace` do, so a new worktree shows under its project. A nested run inside a
+    // holder skips it: the outer run already did.
+    if heavy.req.reentrant_token.is_none() {
+        register_workspace(&mut heavy).await;
+    }
     let mut outcome = heavy
         .outcome(Request::HeavyAcquire(heavy.req.clone()))
         .await;
@@ -370,12 +386,12 @@ async fn run(args: RunArgs, max_wait: Option<Duration>) -> i32 {
     let signals = || signals.or(early).unwrap_or_else(spawn::Signals::register);
     match outcome {
         Err(e) if e.code == ErrorCode::QueueBusy => {
-            eprintln!("[hostler] {}", e.message);
+            errln!("[hostler] {}", e.message);
             EXIT_QUEUE
         }
         // L33: not a service fault — nothing may start under a run being taken over.
         Err(e) if e.code == ErrorCode::TakenOver => {
-            eprintln!("{TAKEN_OVER}");
+            errln!("{TAKEN_OVER}");
             EXIT_REFUSED
         }
         Err(e) => {
@@ -385,7 +401,7 @@ async fn run(args: RunArgs, max_wait: Option<Duration>) -> i32 {
         Ok(AcquireOutcome::Granted { .. }) => {
             if let Some(stop) = &stop {
                 let waited = Instant::now().saturating_duration_since(stop.since);
-                eprintln!(
+                errln!(
                     "[hostler] Slot granted after {}.",
                     wait::duration_text(waited)
                 );
@@ -401,14 +417,14 @@ async fn run(args: RunArgs, max_wait: Option<Duration>) -> i32 {
             run_direct(argv, interrupts.unwrap_or_else(spawn::ignore_interrupts)).await
         }
         Ok(AcquireOutcome::Busy { position, of }) => {
-            eprintln!(
+            errln!(
                 "[hostler] The heavy slot is busy (you would be {position} of {of}); not \
                  waiting (--no-wait)."
             );
             EXIT_QUEUE
         }
         Ok(AcquireOutcome::Finished { .. }) => {
-            eprintln!("[hostler] The request was withdrawn by an operator; not running.");
+            errln!("[hostler] The request was withdrawn by an operator; not running.");
             EXIT_QUEUE
         }
         Ok(AcquireOutcome::Queued { .. }) => {
@@ -418,7 +434,7 @@ async fn run(args: RunArgs, max_wait: Option<Duration>) -> i32 {
 }
 
 pub(crate) fn warn_unavailable(reason: &str) {
-    eprintln!(
+    errln!(
         "[hostler] Warning: the hostler service is unavailable ({reason}); running without the \
          heavy queue."
     );
@@ -430,12 +446,12 @@ pub(crate) const TAKEN_OVER: &str =
 
 pub(crate) fn warn_fail_open(e: &HostlerError) {
     if e.code == ErrorCode::ContractMismatch {
-        eprintln!(
+        errln!(
             "[hostler] Warning: {}; running without the heavy queue.",
             e.message
         );
         if let Some(recovery) = &e.recovery {
-            eprintln!("[hostler] To fix: {recovery}");
+            errln!("[hostler] To fix: {recovery}");
         }
     } else {
         warn_unavailable(&e.message);
@@ -443,7 +459,7 @@ pub(crate) fn warn_fail_open(e: &HostlerError) {
         if crate::client::is_sandbox_denied(e)
             && let Some(recovery) = &e.recovery
         {
-            eprintln!("[hostler] To fix: {recovery}");
+            errln!("[hostler] To fix: {recovery}");
         }
     }
 }
@@ -563,13 +579,13 @@ pub(crate) async fn give_up(
     let (timed_out, code) = match stopped {
         Stopped::TimedOut => {
             let limit = max_wait.map_or_else(String::new, wait::duration_text);
-            eprintln!(
+            errln!(
                 "[hostler] Gave up after {limit} in the heavy queue; the request was withdrawn."
             );
             (true, EXIT_QUEUE)
         }
         Stopped::Interrupted => {
-            eprintln!("[hostler] Interrupted; the request was withdrawn.");
+            errln!("[hostler] Interrupted; the request was withdrawn.");
             (false, EXIT_INTERRUPTED)
         }
     };
@@ -768,6 +784,33 @@ impl Heavy {
     }
 }
 
+/// How long a heavy run gives `workspace.resolve` before it goes on without it.
+const WORKSPACE_BOUND: Duration = Duration::from_secs(5);
+
+/// `workspace.resolve` for the checkout around the current directory, with the same frame as
+/// `hostler workspace` (F-7). Best effort, as the queue fails open: outside a checkout, with an
+/// invalid `hostler.toml`, on an error or after [`WORKSPACE_BOUND`] the run goes on, silently.
+/// A timed-out connection is dropped, so a late answer never reaches the acquire; the acquire
+/// then reconnects.
+async fn register_workspace(heavy: &mut Heavy) {
+    let Ok(cwd) = std::env::current_dir() else {
+        return;
+    };
+    let Ok(current) = crate::project::current(&cwd) else {
+        return;
+    };
+    let Some(client) = heavy.client.as_mut() else {
+        return;
+    };
+    let request = super::workspace::resolve_request(&current);
+    if tokio::time::timeout(WORKSPACE_BOUND, client.call(request))
+        .await
+        .is_err()
+    {
+        heavy.client = None;
+    }
+}
+
 fn workspace_root() -> Option<String> {
     let out = Command::new("git")
         .args(["rev-parse", "--show-toplevel"])
@@ -810,9 +853,9 @@ impl View {
                     command: e.command.clone(),
                     cwd: e.cwd.clone(),
                     pid: e.holder.pid,
-                    held: Duration::from_millis(
-                        (now_ms - e.granted_at_ms.unwrap_or(now_ms)).max(0) as u64,
-                    ),
+                    held: e
+                        .granted_at_ms
+                        .map(|at| Duration::from_millis((now_ms - at).max(0) as u64)),
                 })
                 .collect(),
             waited,
@@ -859,7 +902,7 @@ pub(crate) async fn wait_for_slot(
             .is_none_or(|(at, _)| wait::should_print(*at, now, changed))
         {
             let waited = now.saturating_duration_since(stop.since);
-            eprintln!("{}", wait::wait_line(&view.status(waited, stop.max_wait)));
+            errln!("{}", wait::wait_line(&view.status(waited, stop.max_wait)));
             printed = Some((now, view.clone()));
         }
         let recover = tokio::select! {
@@ -898,11 +941,11 @@ pub(crate) async fn wait_blocking(
     match tokio::task::spawn_blocking(wait).await {
         Ok(Ok(status)) => spawn::exit_code(status),
         Ok(Err(e)) => {
-            eprintln!("[hostler] {e:#}");
+            errln!("[hostler] {e:#}");
             1
         }
         Err(e) => {
-            eprintln!("[hostler] waiting for the command failed: {e}");
+            errln!("[hostler] waiting for the command failed: {e}");
             1
         }
     }
@@ -925,7 +968,7 @@ async fn run_granted(
     let mut spawned = match spawned {
         Ok(spawned) => spawned,
         Err(e) => {
-            eprintln!("[hostler] cannot run {program}: {e:#}");
+            errln!("[hostler] cannot run {program}: {e:#}");
             heavy.release(EXIT_CANNOT_RUN).await;
             return EXIT_CANNOT_RUN;
         }
@@ -934,7 +977,7 @@ async fn run_granted(
     if let Some(files) = &files
         && let Err(e) = files.record_child(&spawned.identity())
     {
-        eprintln!("[hostler] {e:#}");
+        errln!("[hostler] {e:#}");
         let _ = wait_blocking(move || spawned.abandon()).await;
         heavy.release(EXIT_REFUSED).await;
         return EXIT_REFUSED;
@@ -956,14 +999,14 @@ async fn run_granted(
         // Withdrawn, timed out, force-released or reaped meanwhile: the command must not run.
         Err(e) if matches!(e.code, ErrorCode::Withdrawn | ErrorCode::UnknownEntry) => {
             let _ = wait_blocking(move || spawned.abandon()).await;
-            eprintln!("[hostler] The request was withdrawn by an operator; not running.");
+            errln!("[hostler] The request was withdrawn by an operator; not running.");
             return EXIT_QUEUE;
         }
         // L33: the run this comes from is being taken over: the gate never opens, and the slot
         // is given back at once.
         Err(e) if e.code == ErrorCode::TakenOver => {
             let _ = wait_blocking(move || spawned.abandon()).await;
-            eprintln!("{TAKEN_OVER}");
+            errln!("{TAKEN_OVER}");
             heavy.release(EXIT_REFUSED).await;
             return EXIT_REFUSED;
         }
@@ -972,7 +1015,7 @@ async fn run_granted(
         _ => {}
     }
     if let Err(e) = spawned.release_gate() {
-        eprintln!("[hostler] {e:#}");
+        errln!("[hostler] {e:#}");
     }
     if files.is_some() {
         kill_self_if("HOSTLER_TEST_KILL_AFTER_SPAWN");
@@ -1032,7 +1075,7 @@ pub(crate) async fn run_unqueued(
     let mut launched = match launched {
         Ok(launched) => launched,
         Err(e) => {
-            eprintln!("[hostler] cannot run {program}: {e:#}");
+            errln!("[hostler] cannot run {program}: {e:#}");
             return EXIT_CANNOT_RUN;
         }
     };
@@ -1040,7 +1083,7 @@ pub(crate) async fn run_unqueued(
     if let Some(files) = &files {
         kill_self_if("HOSTLER_TEST_KILL_BEFORE_RECORD");
         if let Err(e) = record_pid(files, launched.id()) {
-            eprintln!("[hostler] {e:#}");
+            errln!("[hostler] {e:#}");
             // The gate closes unopened: the command never runs.
             let _ = wait_blocking(move || launched.wait()).await;
             return EXIT_REFUSED;
@@ -1048,7 +1091,7 @@ pub(crate) async fn run_unqueued(
         kill_self_if("HOSTLER_TEST_KILL_BEFORE_GATE");
     }
     if let Err(e) = launched.release_gate() {
-        eprintln!("[hostler] {e:#}");
+        errln!("[hostler] {e:#}");
     }
     if files.is_some() {
         kill_self_if("HOSTLER_TEST_KILL_AFTER_SPAWN");
@@ -1069,7 +1112,7 @@ async fn run_direct(argv: Vec<OsString>, mut interrupts: spawn::IgnoreInterrupts
     let mut child = match Command::new(first).args(rest).spawn() {
         Ok(child) => child,
         Err(e) => {
-            eprintln!("[hostler] cannot run {program}: {e}");
+            errln!("[hostler] cannot run {program}: {e}");
             return EXIT_CANNOT_RUN;
         }
     };
@@ -1077,7 +1120,7 @@ async fn run_direct(argv: Vec<OsString>, mut interrupts: spawn::IgnoreInterrupts
     match tokio::task::spawn_blocking(move || child.wait()).await {
         Ok(Ok(status)) => spawn::exit_code(status),
         _ => {
-            eprintln!("[hostler] waiting for {program} failed");
+            errln!("[hostler] waiting for {program} failed");
             1
         }
     }
@@ -1261,13 +1304,55 @@ mod tests {
         assert_eq!(parse_minutes("0.05"), Ok(0.05));
         assert!(parse_minutes("-1").is_err());
         assert!(parse_minutes("NaN").is_err());
-        assert_eq!(max_wait(Some(0.0), false), Ok(None));
+    }
+
+    #[test]
+    fn max_wait_defaults() {
+        use std::env::VarError::{NotPresent, NotUnicode};
+        let min = |m: u64| Ok(Some(Duration::from_secs(m * 60)));
+        let unset = || Err(NotPresent);
+        let env = |v: &str| Ok(v.to_owned());
+        // (--max-wait, --heavy, a claim, $HOSTLER_HEAVY_MAX_WAIT) → the bound.
+        let table: Vec<(Option<f64>, bool, bool, Result<String, _>, _)> = vec![
+            // Heavy only: the heavy default.
+            (None, true, false, unset(), min(60)),
+            (None, true, false, env("90"), min(90)),
+            (None, true, false, env("0"), Ok(None)),
+            // Heavy with a claim (`run --heavy=gradle --device X`): the heavy default too.
+            (None, true, true, unset(), min(60)),
+            (None, true, true, env("90"), min(90)),
+            // A claim without --heavy: 5 minutes, whatever the heavy default.
+            (None, false, true, unset(), min(5)),
+            (None, false, true, env("90"), min(5)),
+            (None, false, true, env("x"), min(5)),
+            // An explicit --max-wait always wins.
+            (Some(2.0), true, false, env("90"), min(2)),
+            (Some(2.0), true, true, env("90"), min(2)),
+            (Some(2.0), false, true, unset(), min(2)),
+            (Some(0.0), true, true, unset(), Ok(None)),
+            (Some(0.0), false, true, unset(), Ok(None)),
+            (Some(0.0), false, false, unset(), Ok(None)),
+            // A secret-only run (nothing to wait for) keeps the heavy default.
+            (None, false, false, unset(), min(60)),
+        ];
+        for (cli, heavy, claims, env, want) in table {
+            let got = max_wait(cli, heavy, claims, env.clone());
+            assert_eq!(
+                got, want,
+                "{cli:?} heavy={heavy} claims={claims} env={env:?}"
+            );
+        }
+        // A bad $HOSTLER_HEAVY_MAX_WAIT is a usage error only when it is the default.
         assert_eq!(
-            max_wait(Some(2.0), false),
-            Ok(Some(Duration::from_secs(120)))
+            max_wait(None, true, true, env("x")),
+            Err(r#"HOSTLER_HEAVY_MAX_WAIT: "x" is not a number of minutes (0 = no limit)"#.into())
         );
-        // A claim run waits 5 minutes unless told otherwise, whatever the heavy default.
-        assert_eq!(max_wait(None, true), Ok(Some(Duration::from_secs(300))));
+        assert_eq!(max_wait(Some(1.0), true, false, env("x")), min(1));
+        assert!(
+            max_wait(None, true, false, Err(NotUnicode("\u{1}".into())))
+                .unwrap_err()
+                .starts_with("HOSTLER_HEAVY_MAX_WAIT: ")
+        );
     }
 
     #[test]

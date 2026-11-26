@@ -345,6 +345,29 @@ fn guide_lists_devices() {
     );
 }
 
+/// Every React Native run in the guides names the lease's serial and keeps Metro out of a new
+/// window: the React Native CLI does not read `ANDROID_SERIAL`, so a bare `run-android` drives
+/// every attached device (pilot F-1).
+#[test]
+fn guides_pin_every_react_native_run_to_the_lease() {
+    const PINNED: &str = "npx react-native run-android --device \"$ANDROID_SERIAL\" --no-packager";
+    for topic in ["devices", "init"] {
+        let text = normalized(&topic_text(topic));
+        assert!(text.contains(PINNED), "the {topic} guide lacks {PINNED:?}");
+        for (at, _) in text.match_indices("react-native run-android") {
+            assert!(
+                text[at..].starts_with(&PINNED["npx ".len()..]),
+                "the {topic} guide has an unpinned run-android: {:?}",
+                &text[at..(at + 80).min(text.len())]
+            );
+        }
+        assert!(
+            !text.contains("react-native run-ios"),
+            "the {topic} guide shows a run-ios command, which opens Simulator.app"
+        );
+    }
+}
+
 #[test]
 fn guide_devices_has_the_flags_rule_both_shapes_and_force_sentence() {
     let raw = topic_text("devices");
@@ -410,6 +433,68 @@ fn guide_devices_has_the_forget_sessions_escape() {
         "device-claims",
     ] {
         assert!(text.contains(needed), "the devices guide lacks {needed:?}");
+    }
+}
+
+/// The Gradle and device-test rules the plan's facts establish: the slot and the daemon, secrets
+/// in a daemon and its files, and Android device tests on `ANDROID_SERIAL`.
+#[test]
+fn guide_covers_gradle_queues_secrets_and_device_tests() {
+    let heavy = normalized(&topic_text("heavy"));
+    for needed in [
+        "hostler run --heavy=gradle -- ./gradlew",
+        "The slot is the client's.",
+        "Never stop the daemons (`./gradlew --stop`)",
+        "no Gradle init-script hook",
+        "Ctrl+C cancels the build inside the daemon",
+        "the slot is free at once, and the daemon survives",
+        "hostler queue stop <id> --force --confirmation <id>",
+        "history records the outcome `stopped`",
+        "you are 1 of 1",
+        "Slot granted after 5 s",
+    ] {
+        assert!(heavy.contains(needed), "the heavy guide lacks {needed:?}");
+    }
+
+    let secrets = normalized(&topic_text("secrets"));
+    for needed in [
+        "Masking covers the console only.",
+        "keeps the value in its launch environment for its whole life",
+        "--no-daemon --no-configuration-cache --no-build-cache",
+        "-Pkotlin.compiler.execution.strategy=in-process",
+        "`--no-daemon` leaves no long-lived daemon",
+        "`--no-configuration-cache` writes no configuration-cache entry and no report",
+        "`--no-build-cache` keeps a printed value out of the shared build cache",
+        "compiles Kotlin in the build's own JVM, so no compile daemon inherits the environment",
+        "the daemon's log, the test results and the reports under the module's `build/`",
+        "So never print a value.",
+        "do not rely on that observation: use `--no-configuration-cache`",
+    ] {
+        assert!(
+            secrets.contains(needed),
+            "the secrets guide lacks {needed:?}"
+        );
+    }
+
+    let devices = normalized(&topic_text("devices"));
+    for needed in [
+        "hostler run --heavy=gradle --device auto:android:physical --",
+        ":<module>:connectedAndroidTest",
+        "hostler run --heavy=gradle --device auto:android:emulator --boot --",
+        ":<module>:connectedAndroidDeviceTest",
+        "hostler does not install, uninstall, clear or change your app or its data",
+        "the device is claimed first and stays yours while the run waits for the heavy slot",
+        "the one `ANDROID_SERIAL` names",
+        "AGP filters to it — it does not fall back to another attached device",
+        "a device test's install and uninstall do not appear in `devices installs`",
+        "2 minutes after its last claim and session end",
+        "com.callstack.agentdevice.imehelper",
+        "fnm_multishells",
+    ] {
+        assert!(
+            devices.contains(needed),
+            "the devices guide lacks {needed:?}"
+        );
     }
 }
 
@@ -671,8 +756,16 @@ enum Item {
     List(Vec<String>),
 }
 
-/// Every `prefix_rule` of a rule file, as its pattern.
+/// Every `allow` `prefix_rule` of a rule file, as its pattern.
 fn rules(text: &str) -> Vec<Vec<Item>> {
+    let out = rules_deciding(text, "allow");
+    assert!(!out.is_empty(), "no rule found");
+    out
+}
+
+/// Every `prefix_rule` of a rule file with this decision, as its pattern. A shipped rule is an
+/// `allow` or a `prompt`; where both match, Codex takes the stricter `prompt` (P6 pilot F-14).
+fn rules_deciding(text: &str, decision: &str) -> Vec<Vec<Item>> {
     let mut out = Vec::new();
     let mut rest = text;
     while let Some(at) = rest.find("prefix_rule(") {
@@ -680,14 +773,15 @@ fn rules(text: &str) -> Vec<Vec<Item>> {
         let end = after.find("\n)").map_or(after.len(), |i| i + 2);
         let block = &after[..end];
         assert!(
-            block.contains("decision = \"allow\""),
-            "every shipped rule must be an allow: {block}"
+            block.contains("decision = \"allow\"") || block.contains("decision = \"prompt\""),
+            "every shipped rule must be an allow or a prompt: {block}"
         );
-        let start = block.find("pattern = [").expect("a pattern") + "pattern = [".len();
-        out.push(parse_pattern(&block[start..]));
+        if block.contains(&format!("decision = \"{decision}\"")) {
+            let start = block.find("pattern = [").expect("a pattern") + "pattern = [".len();
+            out.push(parse_pattern(&block[start..]));
+        }
         rest = &after[end..];
     }
-    assert!(!out.is_empty(), "no rule found");
     out
 }
 
@@ -759,7 +853,10 @@ fn codex_rule_names_real_subcommands() {
             .find(|sub| sub.get_name() == name)
             .cloned()
     };
-    for pattern in rules(RULE) {
+    for pattern in rules(RULE)
+        .into_iter()
+        .chain(rules_deciding(RULE, "prompt"))
+    {
         assert!(
             matches!(&pattern[0], Item::Word(word) if word == "hostler"),
             "{pattern:?}"
@@ -789,9 +886,10 @@ fn codex_rule_names_real_subcommands() {
                         );
                     }
                 };
-                match &pattern[2] {
-                    Item::List(words) => words.iter().for_each(|word| check(word)),
-                    Item::Word(word) => check(word),
+                match pattern.get(2) {
+                    Some(Item::List(words)) => words.iter().for_each(|word| check(word)),
+                    Some(Item::Word(word)) => check(word),
+                    None => {}
                 }
             }
         }
@@ -894,8 +992,43 @@ fn sandbox_ships_the_narrow_codex_rule() {
                     allowed.insert(format!("{command} {subcommand}"));
                 }
             }
+            // Plain `hostler queue` (P6 pilot F-14): a bare prefix, checked below against the
+            // prompt rule that covers every queue command that changes something.
+            (Item::Word(command), None) if command == "queue" => {
+                allowed.insert(command.clone());
+            }
             (Item::Word(command), None) => panic!("a bare {command} prefix: {pattern:?}"),
             other => panic!("unexpected pattern shape {other:?}"),
+        }
+    }
+
+    // The bare `queue` allow is narrow only with its prompt rule: every queue subcommand but
+    // `history` is prompted, so a new one is never allowed silently.
+    let prompts = rules_deciding(RULE, "prompt");
+    assert_eq!(prompts.len(), 1, "{prompts:?}");
+    let Some(Item::List(prompted)) = prompts[0].get(2) else {
+        panic!("unexpected prompt rule {:?}", prompts[0]);
+    };
+    assert_eq!(
+        prompts[0][..2],
+        [Item::Word("hostler".into()), Item::Word("queue".into())]
+    );
+    {
+        use clap::CommandFactory;
+        let root = hostler::cli::Cli::command();
+        let queue = root
+            .get_subcommands()
+            .find(|sub| sub.get_name() == "queue")
+            .expect("queue is a command");
+        for sub in queue.get_subcommands() {
+            let name = sub.get_name();
+            if name == "help" {
+                continue;
+            }
+            assert!(
+                name == "history" || prompted.iter().any(|word| word == name),
+                "queue {name} is allowed without a prompt"
+            );
         }
     }
 
@@ -917,8 +1050,8 @@ fn sandbox_ships_the_narrow_codex_rule() {
         "devices tools",
         "service status",
         "service start",
-        "queue --json",
-        "queue history",
+        // The whole `queue` command, its changes prompted (checked above).
+        "queue",
         "secret status",
         "secret list",
         "secret request",
@@ -1079,7 +1212,7 @@ fn start_mentions_every_topic() {
 #[test]
 fn doctor_lists_every_check_id() {
     let text = normalized(&topic_text("doctor"));
-    assert_eq!(hostler::doctor::CHECK_IDS.len(), 21);
+    assert_eq!(hostler::doctor::CHECK_IDS.len(), 23);
     for id in hostler::doctor::CHECK_IDS {
         assert!(
             text.contains(&format!("`{id}`")),
@@ -1121,6 +1254,7 @@ fn init_block_has_force_sentence() {
     // The block itself, as the project receives it, carries the same sentence.
     let block = hostler::init::docs::block_text(
         &hostler::project::config::parse("[project]\nname = \"x\"\n").expect("a valid config"),
+        hostler::init::docs::Facts::default(),
     );
     assert!(block.contains(FORCE_SENTENCE), "{block}");
 }
@@ -1360,6 +1494,18 @@ fn codex_command_allowed(command: &str) -> bool {
         return false;
     }
     let patterns = rules(RULE);
+    let prompts = rules_deciding(RULE, "prompt");
+    let matches = |pattern: &Vec<Item>, words: &[&str]| {
+        pattern.iter().enumerate().all(|(at, item)| {
+            let Some(word) = words.get(at) else {
+                return false;
+            };
+            match item {
+                Item::Word(one) => one == word,
+                Item::List(alternatives) => alternatives.iter().any(|alt| alt == word),
+            }
+        })
+    };
     command
         .split("||")
         .flat_map(|part| part.split("&&"))
@@ -1370,17 +1516,9 @@ fn codex_command_allowed(command: &str) -> bool {
             if words.is_empty() || words[0].contains('=') {
                 return false;
             }
-            patterns.iter().any(|pattern| {
-                pattern.iter().enumerate().all(|(at, item)| {
-                    let Some(word) = words.get(at) else {
-                        return false;
-                    };
-                    match item {
-                        Item::Word(one) => one == word,
-                        Item::List(alternatives) => alternatives.iter().any(|alt| alt == word),
-                    }
-                })
-            })
+            // The stricter decision wins: a matching prompt rule is no silent allow.
+            patterns.iter().any(|pattern| matches(pattern, &words))
+                && !prompts.iter().any(|pattern| matches(pattern, &words))
         })
 }
 
@@ -1394,6 +1532,7 @@ fn codex_rule_matches_like_the_documented_policy() {
         "hostler devices list",
         "hostler devices show pixel-9",
         "hostler service status --json",
+        "hostler queue",
         "hostler queue --json",
         "hostler queue history",
         "hostler secret list --json",
@@ -1426,6 +1565,8 @@ fn codex_rule_matches_like_the_documented_policy() {
         "hostler service install --force",
         "hostler queue capacity set 2",
         "hostler queue withdraw --id x",
+        "hostler queue release --id x --force",
+        "hostler queue stop x --force --confirmation x",
         "hostler devices add emulator-5554",
         "hostler devices remove pixel-9",
         "cd /tmp && hostler status",
@@ -1439,4 +1580,79 @@ fn codex_rule_matches_like_the_documented_policy() {
             "{blocked:?} must stay sandboxed"
         );
     }
+}
+
+/// P6 Task 1: the init and doctor guides state the env-template, depth, main-checkout and share
+/// rules an agent needs (Task 3's phrases are in their own function).
+#[test]
+fn init_and_doctor_guides_have_the_p6_env_rules() {
+    let init = normalized(&topic_text("init"));
+    for needed in [
+        "a fresh clone is a new project",
+        "`.env.example`, `.env.local.example`, `local-env.example`, `app.env.sample`",
+        "never gets an import step",
+        "`a/b/x` is 3",
+        "depth 4 and deeper are not",
+        "At most 20 templates are read",
+        "`init.secrets.import.main-checkout.<file>`",
+        "hostler secret import <path> --delete",
+        "A root `.git` gitfile, a `--separate-git-dir` or a `commondir` that leads elsewhere has no main checkout",
+        "`hostler secret share --to <this checkout> <NAME>`",
+        "`git@host:a/b.git`, `ssh://git@host/a/b` and `ssh://host/a/b/` are one repository; `https://host/a/b` is another",
+        "no `include` and no `insteadOf` is followed",
+        "never shown or logged",
+        "at most 8 matching clones are inspected",
+        "`listed`",
+        "`locked`",
+        "`not_approved`",
+        "`failed`",
+        "`init.secrets.share.unknown`",
+        "Could not inspect is not \"nothing to share\"",
+        "a commented-out assignment (`# NAME=…`) is never a purpose",
+        "that folder's `gitdir` file points back to this checkout's `.git`",
+        "`commondir_elsewhere`",
+        "`share_inspection` is `failed`",
+        "`symlink`, `changed`",
+        "must each be a real folder as the gitfile names them",
+        "A residual remains",
+        "Nor is a comment that holds a credential-shaped token",
+        "`sk-`, `ghp_`, `gho_`, `xox`, `AKIA` or `glpat-`",
+        "`share_inspection` is `incomplete`",
+        "`hostler hold device <alias|auto:android>`",
+        "`hostler run --heavy=gradle --device <alias> -- ./gradlew installDebug`",
+    ] {
+        assert!(init.contains(needed), "the init guide lacks {needed:?}");
+    }
+    let doctor = normalized(&topic_text("doctor"));
+    for needed in [
+        "`project.env_files`",
+        "`project.env_files.<path>`",
+        "`hostler secret import <file> --delete`",
+        "`--fix` never imports or deletes a file",
+        "never reads an env file's values",
+    ] {
+        assert!(doctor.contains(needed), "the doctor guide lacks {needed:?}");
+    }
+}
+
+/// P6-L16 C-4: the heavy guide's "do not wrap quick commands" rule applies outside build tools,
+/// and every `./gradlew` run is wrapped, tests and lint included.
+#[test]
+fn heavy_guide_wraps_every_gradle_run() {
+    let heavy = normalized(&topic_text("heavy"));
+    for needed in [
+        "Outside a build tool, do not wrap quick commands (tests, linters, a single file build).",
+        "**every** `./gradlew` run is wrapped, tests and lint included, because they all share the Gradle daemon and its caches",
+        "Wrap every `./gradlew` run, tests and lint included",
+        "hostler run --heavy=gradle -- ./gradlew :app:testDebugUnitTest",
+        "hostler run --heavy=gradle --device <alias> -- ./gradlew installDebug",
+    ] {
+        assert!(heavy.contains(needed), "the heavy guide lacks {needed:?}");
+    }
+    assert!(
+        !heavy.contains(
+            "Do not wrap quick commands (tests, linters, a single file build). The point"
+        ),
+        "the unqualified rule is gone"
+    );
 }

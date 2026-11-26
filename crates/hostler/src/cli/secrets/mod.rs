@@ -12,7 +12,7 @@ use std::process::ExitCode;
 use clap::{Args, Subcommand};
 use serde::de::DeserializeOwned;
 
-use crate::cli::output;
+use crate::cli::output::{self, errln};
 use crate::contract::secrets::{ProjectInfo, ProjectRef};
 use crate::contract::wire::Request;
 use crate::contract::{ErrorCode, HostlerError};
@@ -161,13 +161,13 @@ pub(crate) fn report_error(error: &HostlerError) -> ExitCode {
 
 /// A value reached the command line: refuse without echoing it.
 pub(crate) fn values_are_arguments() -> ExitCode {
-    eprintln!("[hostler] {VALUES_ARE_ARGUMENTS}");
+    errln!("[hostler] {VALUES_ARE_ARGUMENTS}");
     ExitCode::from(2)
 }
 
 /// An invalid secret name is never echoed.
 pub(crate) fn invalid_name() -> ExitCode {
-    eprintln!("[hostler] {INVALID_SECRET_NAME}");
+    errln!("[hostler] {INVALID_SECRET_NAME}");
     ExitCode::from(2)
 }
 
@@ -205,7 +205,7 @@ pub(crate) fn current_at(path: &Path) -> Result<crate::project::Current, Hostler
             .join()
     });
     if let Ok(Err(e)) = resolved {
-        eprintln!(
+        errln!(
             "[hostler] warning: this checkout's workspace was not recorded: {}",
             crate::secrets::sanitize_for_terminal(&e.message)
         );

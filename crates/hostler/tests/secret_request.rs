@@ -194,7 +194,10 @@ fn request_is_answered_by_set() {
     let (status, out, err) = waiter.finish(Duration::from_secs(20));
     let after_set = set_done.elapsed();
     assert_eq!(status.code(), Some(0), "{err}");
-    assert_eq!(out, "stored\n");
+    assert_eq!(
+        out,
+        "stored: API_KEY is set; use it with hostler run --secret API_KEY\n"
+    );
     // Plan: within 2 s of the set (event-driven); tolerant under load.
     assert!(after_set < Duration::from_secs(4), "{after_set:?}");
     assert!(!out.contains("sk-answer") && !err.contains("sk-answer"));
@@ -217,6 +220,18 @@ fn already_set_is_stored_at_once() {
     assert_eq!(env["ok"], true);
     assert_eq!(env["data"]["state"], "stored");
     assert_eq!(env["data"]["name"], "API_KEY");
+
+    // The human form (P6 F3): what is set and how to use it.
+    let out = run(
+        &home,
+        &repo,
+        &["secret", "request", "API_KEY", "--reason", "x"],
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(
+        stdout(&out),
+        "stored: API_KEY is set; use it with hostler run --secret API_KEY\n"
+    );
 }
 
 #[test]
@@ -371,7 +386,10 @@ fn request_survives_service_restart() {
     home.set(&repo, "API_KEY", "sk-after-restart");
     let (status, out, err) = waiter.finish(Duration::from_secs(20));
     assert_eq!(status.code(), Some(0), "{err}");
-    assert_eq!(out, "stored\n");
+    assert_eq!(
+        out,
+        "stored: API_KEY is set; use it with hostler run --secret API_KEY\n"
+    );
 }
 
 #[test]
@@ -438,7 +456,10 @@ fn lost_event_is_recovered_by_polling() {
     flood.join().unwrap();
     let (status, out, err) = result;
     assert_eq!(status.code(), Some(0), "{err}");
-    assert_eq!(out, "stored\n");
+    assert_eq!(
+        out,
+        "stored: API_KEY is set; use it with hostler run --secret API_KEY\n"
+    );
     // Plan: within 6 s (one 5 s poll); tolerant under load.
     assert!(after_set < Duration::from_secs(8), "{after_set:?}");
 }

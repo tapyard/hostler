@@ -252,6 +252,10 @@ fn preview_writes_nothing() {
     let plain = stdout(&out);
     assert!(plain.contains("AGENTS.md"), "{plain}");
     assert!(plain.contains("for the person"), "{plain}");
+    assert!(
+        plain.contains("hostler.toml: absent; --write would create it with:"),
+        "{plain}"
+    );
     assert_eq!(digest(repo.path()), before, "the preview wrote a file");
 
     let json_out = init(&home, repo.path(), &["--json"]);
@@ -301,6 +305,25 @@ fn write_creates_toml_and_block() {
         hostler::project::config::parse(&toml).map(|_| ()),
         Ok(()),
         "{toml}"
+    );
+}
+
+/// P6 pilot F-8: `--write` says what it created, never the preview's "would create".
+#[test]
+fn write_says_what_it_created() {
+    let home = TestHome::new();
+    let repo = checkout(Some("kmp"));
+    let out = init(&home, repo.path(), &["--write"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let plain = stdout(&out);
+    assert!(
+        plain.contains("hostler.toml: absent; created it with:"),
+        "{plain}"
+    );
+    assert!(!plain.contains("would create"), "{plain}");
+    assert!(
+        plain.contains("written: hostler.toml, AGENTS.md"),
+        "{plain}"
     );
 }
 
@@ -1723,4 +1746,322 @@ async fn current_registration_mismatch_rows() {
             );
         }
     }
+}
+
+/// `project.docs`'s state in `hostler doctor --json`, run in `repo`.
+fn doctor_docs_state(home: &TestHome, repo: &Path) -> String {
+    let out = home.run(repo, &["doctor", "--json"]);
+    let value: Value = serde_json::from_slice(&out.stdout)
+        .unwrap_or_else(|e| panic!("not JSON ({e}): {}", stdout(&out)));
+    let check = value["data"]["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|check| check["id"] == "project.docs")
+        .unwrap_or_else(|| panic!("no project.docs: {value}"))
+        .clone();
+    check["status"].as_str().unwrap().to_owned()
+}
+
+/// The `- A device, …` line of the block in `AGENTS.md`.
+fn device_line(repo: &Path) -> String {
+    let agents = read(repo, "AGENTS.md");
+    agents
+        .lines()
+        .find(|line| line.starts_with("- A device, "))
+        .unwrap_or_else(|| panic!("no device line: {agents}"))
+        .to_owned()
+}
+
+/// P6 F2: the block fits the project (the Gradle wrapper's `--heavy=gradle` and examples from
+/// `[heavy] commands`, React Native's from detection), and init and doctor agree on it: init's
+/// block is current for doctor, and a project that stops being React Native makes it stale for
+/// both, until one of them writes it again.
+#[test]
+fn block_fits_the_project_and_doctor_agrees() {
+    let home = TestHome::new();
+    let neutral = "- A device, for anything that installs or launches on a phone, emulator or \
+                   simulator (`adb install <apk>`): `hostler run --device <alias|auto:android> \
+                   -- <cmd>`, or hold one first with `hostler hold device <alias|auto:android>`.";
+    // With a Gradle wrapper, the whole Gradle install too (P6-L16, C-4); with React Native and a
+    // wrapper, its Android run as well (the Lead's ruling on the React Native example).
+    let gradle = format!(
+        "{neutral} A Gradle install queues as a heavy build too: `hostler run --heavy=gradle \
+         --device <alias> -- ./gradlew installDebug`."
+    );
+    let both = format!(
+        "{neutral} These build with Gradle, so they queue as heavy builds too: `hostler run \
+         --heavy=gradle --device <alias> -- sh -c 'npx react-native run-android --device \
+         \"$ANDROID_SERIAL\" --no-packager'` (Metro started separately: `npx react-native \
+         start`), `hostler run --heavy=gradle --device <alias> -- ./gradlew installDebug`."
+    );
+
+    // Kotlin Multiplatform with its wrapper: Gradle only.
+    let kmp = checkout(Some("kmp"));
+    assert!(init(&home, kmp.path(), &["--write"]).status.success());
+    let agents = read(kmp.path(), "AGENTS.md");
+    assert!(
+        agents.contains(
+            "\n- Heavy builds: `hostler run --heavy=gradle -- ./gradlew <task>`, so they queue \
+             with the other agents' work. This project's: ./gradlew\n"
+        ),
+        "{agents}"
+    );
+    assert_eq!(device_line(kmp.path()), gradle);
+    assert_eq!(doctor_docs_state(&home, kmp.path()), "ok");
+
+    // React Native with a Gradle wrapper among its heavy commands.
+    let rn = checkout(Some("rn"));
+    write(
+        rn.path(),
+        "hostler.toml",
+        "[heavy]\ncommands = [\"./gradlew\", \"pod install\"]\n",
+    );
+    let out = init(&home, rn.path(), &["--write", "--json"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(device_line(rn.path()), both);
+    assert_eq!(doctor_docs_state(&home, rn.path()), "ok");
+
+    // No longer React Native: stale for doctor and for init; doctor's fix writes init's block.
+    write(rn.path(), "package.json", "{\"name\": \"looky\"}\n");
+    assert_eq!(doctor_docs_state(&home, rn.path()), "warn");
+    let out = init(&home, rn.path(), &["--json"]);
+    assert_eq!(docs_action(&report(&out), "AGENTS.md"), "update");
+    let fix = home.run(rn.path(), &["doctor", "--fix", "--json"]);
+    assert!(fix.status.code().is_some(), "{}", stderr(&fix));
+    assert_eq!(device_line(rn.path()), gradle);
+    assert_eq!(doctor_docs_state(&home, rn.path()), "ok");
+    let out = init(&home, rn.path(), &["--json"]);
+    assert_eq!(docs_action(&report(&out), "AGENTS.md"), "unchanged");
+}
+
+/// `git` in `root`, isolated from the user's and the system's git config.
+fn git(root: &Path, args: &[&str]) -> Output {
+    let out = Command::new("git")
+        .args([
+            "-c",
+            "user.name=hostler-test",
+            "-c",
+            "user.email=hostler-test@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+        ])
+        .args(args)
+        .current_dir(root)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", root.join(".git/no-global-config"))
+        .stdin(Stdio::null())
+        .output()
+        .expect("git");
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    out
+}
+
+/// A real git repository holding the fixture, nothing committed yet; `None` without git.
+fn git_checkout(fixture: &str) -> Option<TempDir> {
+    if Command::new("git").arg("--version").output().is_err() {
+        eprintln!("skipping: git is not installed");
+        return None;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    copy_tree(
+        &Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/init")
+            .join(fixture),
+        dir.path(),
+    );
+    git(dir.path(), &["init", "-q"]);
+    Some(dir)
+}
+
+fn has_commit_step(home: &TestHome, repo: &Path) -> bool {
+    let out = init(home, repo, &["--json"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    step_ids(&report(&out)).contains(&"init.commit".to_string())
+}
+
+/// P6 F-3: `init.commit` is listed only while init's files are not in git as they are: never
+/// on a clone whose committed `hostler.toml` and block init leaves unchanged.
+#[test]
+fn commit_step_only_when_something_is_uncommitted() {
+    let home = TestHome::new();
+    let Some(repo) = git_checkout("kmp") else {
+        return;
+    };
+    let root = repo.path();
+    // A preview would write both files.
+    assert!(has_commit_step(&home, root));
+    let out = init(&home, root, &["--write", "--json"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(step_ids(&report(&out)).contains(&"init.commit".to_string()));
+    // Written, not committed yet: untracked.
+    assert!(has_commit_step(&home, root));
+    git(root, &["add", "-A"]);
+    // Staged is not committed.
+    assert!(has_commit_step(&home, root));
+    git(root, &["commit", "-q", "-m", "hostler"]);
+    let out = init(&home, root, &["--json"]);
+    let report_now = report(&out);
+    assert_eq!(docs_action(&report_now, "AGENTS.md"), "unchanged");
+    assert!(
+        !step_ids(&report_now).contains(&"init.commit".to_string()),
+        "{report_now}"
+    );
+    // A fresh clone of it: the pilot's case.
+    let clone = tempfile::tempdir().unwrap();
+    let clone_root = clone.path().join("clone");
+    git(
+        root,
+        &[
+            "clone",
+            "-q",
+            "--no-hardlinks",
+            ".",
+            clone_root.to_str().unwrap(),
+        ],
+    );
+    assert!(!has_commit_step(&home, &clone_root));
+
+    // A changed hostler.toml (still valid) is owed a commit, and not once it is restored.
+    let toml = read(root, "hostler.toml");
+    write(root, "hostler.toml", &format!("{toml}# reviewed\n"));
+    assert!(has_commit_step(&home, root));
+    git(root, &["checkout", "--", "hostler.toml"]);
+    assert!(!has_commit_step(&home, root));
+
+    // A block init would change: the docs file differs from git once init writes it.
+    let agents = read(root, "AGENTS.md");
+    write(
+        root,
+        "AGENTS.md",
+        &agents.replace("## hostler", "## hostler (old)"),
+    );
+    assert!(has_commit_step(&home, root));
+    git(root, &["checkout", "--", "AGENTS.md"]);
+    assert!(!has_commit_step(&home, root));
+
+    // Untracked or ignored, though unchanged on disk.
+    git(root, &["rm", "-q", "--cached", "AGENTS.md"]);
+    git(root, &["commit", "-q", "-m", "untrack"]);
+    assert!(has_commit_step(&home, root));
+    write(root, ".gitignore", "AGENTS.md\n");
+    assert!(has_commit_step(&home, root));
+    std::fs::remove_file(root.join(".gitignore")).unwrap();
+    git(root, &["add", "AGENTS.md"]);
+    git(root, &["commit", "-q", "-m", "track again"]);
+    assert!(!has_commit_step(&home, root));
+
+    // Another file's change is not init's business.
+    write(root, "build.gradle.kts", "// changed\n");
+    assert!(!has_commit_step(&home, root));
+}
+
+/// Where git cannot answer (a `.git` it does not read as a repository), `init.commit` stays.
+#[test]
+fn commit_step_when_git_cannot_say() {
+    let home = TestHome::new();
+    let repo = checkout(Some("kmp"));
+    assert!(init(&home, repo.path(), &["--write"]).status.success());
+    assert!(has_commit_step(&home, repo.path()));
+}
+
+/// P6-L20 (T6b-1): init's git check runs no command the checkout names. The repository's
+/// `core.fsmonitor`, diff driver (textconv and `diff.external`), clean/smudge filter, pagers and
+/// hooks are marker-writing scripts; after init's checks no marker exists, and the answers are
+/// still right. A porcelain `git status` at the end does run the fsmonitor: the trap is armed.
+#[cfg(unix)]
+#[test]
+fn commit_check_runs_nothing_the_repository_names() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let home = TestHome::new();
+    let Some(repo) = git_checkout("kmp") else {
+        return;
+    };
+    let root = repo.path();
+    assert!(init(&home, root, &["--write"]).status.success());
+    git(root, &["add", "-A"]);
+    git(root, &["commit", "-q", "-m", "hostler"]);
+
+    let traps = tempfile::tempdir().unwrap();
+    let markers = traps.path().join("markers");
+    std::fs::create_dir(&markers).unwrap();
+    let script = |kind: &str, tail: &str| -> String {
+        let path = traps.path().join(format!("{kind}.sh"));
+        std::fs::write(
+            &path,
+            format!(
+                "#!/bin/sh\necho ran >> '{}/{kind}'\n{tail}\n",
+                markers.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path.to_str().unwrap().to_owned()
+    };
+    let config = [
+        ("core.fsmonitor", script("fsmonitor", "exit 0")),
+        ("diff.evil.textconv", script("textconv", "cat \"$1\"")),
+        ("diff.external", script("external-diff", "exit 0")),
+        ("filter.evil.clean", script("clean", "cat")),
+        ("filter.evil.smudge", script("smudge", "cat")),
+        ("filter.evil.required", "true".to_owned()),
+        ("core.pager", script("pager", "cat")),
+        ("pager.ls-files", script("pager-ls-files", "cat")),
+        ("pager.ls-tree", script("pager-ls-tree", "cat")),
+        ("pager.hash-object", script("pager-hash-object", "cat")),
+    ];
+    for (key, value) in &config {
+        git(root, &["config", key, value]);
+    }
+    let hooks = traps.path().join("hooks");
+    std::fs::create_dir(&hooks).unwrap();
+    for dir in [root.join(".git/hooks"), hooks.clone()] {
+        std::fs::create_dir_all(&dir).unwrap();
+        for hook in [
+            "post-index-change",
+            "reference-transaction",
+            "post-checkout",
+        ] {
+            let from = script(&format!("hook-{hook}"), "exit 0");
+            std::fs::copy(&from, dir.join(hook)).unwrap();
+        }
+    }
+    git(root, &["config", "core.hooksPath", hooks.to_str().unwrap()]);
+    write(root, ".gitattributes", "* diff=evil filter=evil\n");
+
+    let ran = || -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(&markers)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    };
+    // Committed as it is: no step, nothing ran.
+    assert!(!has_commit_step(&home, root));
+    // Changed on disk: the step, nothing ran.
+    let agents = read(root, "AGENTS.md");
+    write(root, "AGENTS.md", &format!("{agents}\nnotes\n"));
+    assert!(has_commit_step(&home, root));
+    write(root, "AGENTS.md", &agents);
+    assert!(!has_commit_step(&home, root));
+    assert_eq!(ran(), Vec::<String>::new());
+
+    // The trap is real: porcelain runs the checkout's fsmonitor.
+    let _ = Command::new("git")
+        .args(["status", "--porcelain"])
+        .current_dir(root)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", root.join(".git/no-global-config"))
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(ran().contains(&"fsmonitor".to_owned()), "{:?}", ran());
 }

@@ -17,8 +17,9 @@ the summary `N problems, M warnings; K fixed`.
 Exit codes: **0** no problem remains (warnings do not count), **1** at least one problem remains,
 **78** doctor could not run at all (no home it can use); with `--json` that is an error envelope.
 
-Doctor reads only: it never registers a checkout, never reads an env file, and never writes a
-project file except the hostler block with `--fix`.
+Doctor reads only: it never registers a checkout, never reads an env file's values, and never
+writes a project file except the hostler block with `--fix`. For `project.env_files` it takes
+the names of the project's value files, never what is right of a `=`.
 
 ## The checks
 
@@ -32,7 +33,9 @@ project file except the hostler block with `--fix`.
 | `secrets.database` | The secrets database's state. | Locked or missing: a person unlocks it (`hostler unlock`). |
 | `project.config` | `hostler.toml` parses and validates (this project). | Absent, unreadable, or invalid; a TODO purpose is a warning. |
 | `project.config.<line>` | One problem of `hostler.toml`, by line; the message never quotes the line. | Fix that line by hand: init never rewrites an existing file. |
-| `project.approved` | The project is approved for its secrets. | A person runs `hostler project approve`. |
+| `project.env_files` | No plain value file (`.env`, `.env.local`, `.env.*.local`, `<folder>/.env.local`; not a template) in this checkout or, from a worktree, in its project's main checkout holds a name `hostler.toml` declares; skipped without a valid `hostler.toml`. The main checkout is read only when it is proven as `hostler guide init` says; `details.main_checkout` tells whether it was. | See `project.env_files.<path>`. |
+| `project.env_files.<path>` | One such value file (`main-checkout/<path>` for the main checkout's). | It holds declared names in plain text: the person's fix is `hostler secret import <file> --delete`; when every one of them is already stored in hostler, the fix is to delete the file. A file with lines hostler cannot read may hold secrets: fix it by hand. `--fix` never imports or deletes a file. |
+| `project.approved` | The project is approved for its secrets; skipped when `hostler.toml` declares no secret and no account. | A person runs `hostler project approve`. |
 | `project.docs` | The hostler block is current in the agent docs. | Missing or out of date (safe fix: the block only), broken markers or a symlink (fix by hand; doctor never writes through a symlink). |
 | `project.device_rules` | `[agents] device_rules` points at a heading that exists. | The prompt and the setting are `init.device_rules`' work. |
 | `secrets.required.<NAME>` | A declared secret has a value. | Ask the person with `hostler secret request <NAME> --reason <purpose>`; the person's own route is in `details.person_fix`. |
@@ -44,7 +47,7 @@ project file except the hostler block with `--fix`.
 | `tools.agent_device` | agent-device's version against the one hostler targets. | Older than the target: upgrade it. |
 | `tools.problem.<n>` | One line of the device tools' own problem list. | Do what it says, then `hostler devices tools`. |
 | `claims.workspace` | This workspace's TTL holds older than 2 hours, and this project's reservations whose checkout path is gone. | `hostler release <id>` for each one, only when no live agent of the workspace still uses it. |
-| `workspace.registered` | This checkout has a workspace id. | Not registered yet (a warning): it is registered on its first claim. |
+| `workspace.registered` | This checkout has a workspace id. | Not registered yet (a warning): it is registered on its first heavy run, claim or hold, or by `hostler workspace`. |
 
 Every check that cannot run — no service, no checkout, an unreadable registration, another OS —
 reports `skip` with the reason, rather than guessing.
@@ -77,7 +80,7 @@ counts the fixed ones. A fix already made moot by an earlier one is not run.
   for a development build the install is listed as a step to type (`hostler service install`),
   never as one `--fix` runs.
 - It never runs a person's step: no `project approve`, no `unlock`, no `secret set` or
-  `secret import`, no `account set`, no `loginctl enable-linger`.
+  `secret import`, no `account set`, no `loginctl enable-linger`; it never deletes a value file.
 - It never releases a claim, never writes `hostler.toml`, never reads an env file, and never
   writes through a symlink or outside the checkout.
 - It never takes a resource from another workspace.

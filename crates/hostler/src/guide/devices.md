@@ -23,10 +23,12 @@ It records the **absolute** agent-device launcher, its package script, Node, and
 `ANDROID_EMULATOR_HOME`, `ANDROID_ADB_SERVER_PORT` and `ADB_SERVER_SOCKET` as settings. It prefers
 global installs: PATH entries inside a registered workspace or ending in `node_modules/.bin` are
 skipped and it says so (`[hostler] skipped … (project-local): prefers global installs`); relative
-entries are ignored. Volta, asdf, fnm and nvm installs are found. A path-valued Android variable
-must be absolute; a relative one is ignored with `[hostler] ignored ANDROID_HOME=… (not an absolute
-path)`, and a name that is now unset clears the earlier setting. The values it recorded are printed
-on stderr (`[hostler] recorded agent-device: …`).
+entries are ignored. Volta, asdf, fnm and nvm installs are found; a PATH entry inside fnm's
+per-shell directory (`fnm_multishells`) is not recorded, because it belongs to one shell session
+and goes away with it, so the search falls through to the managers' default installs. A
+path-valued Android variable must be absolute; a relative one is ignored with `[hostler] ignored
+ANDROID_HOME=… (not an absolute path)`, and a name that is now unset clears the earlier setting.
+The values it recorded are printed on stderr (`[hostler] recorded agent-device: …`).
 
 `--adb PATH`, `--agent-device PATH` and `--node PATH` override the search; relative paths are made
 absolute first. An `--agent-device` path that does not lead to the package script is refused
@@ -165,6 +167,65 @@ device is still hostler's. To keep it, use `hostler hold device ALIAS`; `hostler
 ALIAS` frees a reservation. Ctrl+C during a boot releases the claim; the service finishes the boot
 and the shutdown rule cleans it up.
 
+### Android device tests
+
+An AGP instrumented test runs on one device: the one `ANDROID_SERIAL` names. hostler sets that
+variable to the claimed device's transport, and AGP filters to it — it does not fall back to
+another attached device.
+
+For a test on a physical phone:
+
+```sh
+hostler run --heavy=gradle --device auto:android:physical -- \
+  ./gradlew :<module>:connectedAndroidTest
+```
+
+For a Kotlin Multiplatform device test on a registered emulator:
+
+```sh
+hostler run --heavy=gradle --device auto:android:emulator --boot -- \
+  ./gradlew :<module>:connectedAndroidDeviceTest
+```
+
+With `--heavy`, the device is claimed first and stays yours while the run waits for the heavy
+slot, up to the heavy default (60 minutes unless `--max-wait` or `$HOSTLER_HEAVY_MAX_WAIT` says
+otherwise); another workspace that names that device waits, and an `auto:` request gets another.
+
+`--boot` boots a registered AVD headless when it is not running; a hostler-booted AVD is shut down
+2 minutes after its last claim and session end (see "When the run ends").
+
+A run with `--heavy` waits as a heavy run does, for the device and the build slot together:
+`$HOSTLER_HEAVY_MAX_WAIT`, else **60** minutes. Another agent's build can hold the slot for 20
+minutes. `--device` without `--heavy` waits 5 minutes. `--max-wait MIN` sets either.
+
+AGP installs and removes its own test package inside the claim. hostler does not install,
+uninstall, clear or change your app or its data. Because the test package comes and goes between
+hostler's snapshots at the claim's start and end, **a device test's install and uninstall do not
+appear in `devices installs`**.
+
+### React Native
+
+The React Native CLI does not read `ANDROID_SERIAL`. Without its own `--device` it runs `adb
+reverse` and starts the app on every attached device, so pass the lease's serial explicitly, and
+`--no-packager` so it does not open a window for Metro. Start Metro separately (`npx react-native
+start`). The single quotes keep your shell from expanding `$ANDROID_SERIAL` before hostler sets it:
+
+```sh
+hostler run --heavy=gradle --device <alias> -- \
+  sh -c 'npx react-native run-android --device "$ANDROID_SERIAL" --no-packager'
+```
+
+On a simulator, `run-ios` opens Simulator.app on the screen. Either hold the screen first
+(`hostler hold screen`), or build with `xcodebuild` and install with `simctl`, which open no
+window:
+
+```sh
+hostler run --heavy --device <alias> --boot -- sh -c \
+  'xcodebuild -workspace ios/<App>.xcworkspace -scheme <App> -destination "id=$HOSTLER_DEVICE_UDID" -derivedDataPath ios/build build'
+hostler run --device <alias> -- sh -c \
+  'xcrun simctl install "$HOSTLER_DEVICE_UDID" <App.app> && xcrun simctl launch "$HOSTLER_DEVICE_UDID" <bundle id>'
+```
+
 ## agent-device sessions
 
 agent-device takes a device by flags only. Inside a hostler run it needs the exported id:
@@ -200,6 +261,10 @@ shows up in hostler's view within about 5 seconds, so hold the device before ope
 agent-device lets **one session hold a device**, so close yours before another session or an e2e
 slot needs it. A `--distinct` hold skips a device that carries your own session; it never joins,
 and with an exact selector on a device your workspace already claims it is refused.
+
+agent-device installs its helper package `com.callstack.agentdevice.imehelper` on the device it
+drives; hostler attributes that install to the open run in `devices installs`, and it stays on the
+device.
 
 At the end of a `run --device`, a release, or an expired or reaped hold, every live session that is
 yours or was first seen inside that claim's window prints:

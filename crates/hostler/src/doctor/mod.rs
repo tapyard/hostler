@@ -9,7 +9,9 @@
 //! `service.shutdown { if_idle: true, refuse_if_unlocked: true }` (plan P4 R2-2); a refusal is
 //! recorded, never forced. Each fix is followed by a re-check, then the whole report re-runs.
 //!
-//! Doctor never reads an env file (R1-4) and never registers a checkout (reads only).
+//! Doctor never reads an env file's values: `project.env_files` (P6) takes only the names of
+//! the project's value files, through `dotenv::scan_names` (R1-4 for everything else). It never
+//! registers a checkout (reads only).
 
 mod block;
 pub mod checks;
@@ -144,6 +146,8 @@ pub const CHECK_IDS: &[&str] = &[
     "secrets.database",
     "project.config",
     "project.config.<line>",
+    "project.env_files",
+    "project.env_files.<path>",
     "project.approved",
     "project.docs",
     "project.device_rules",

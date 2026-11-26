@@ -332,7 +332,10 @@ fn request_then_answer_stores_and_reports() {
     let answered = Instant::now();
     let (status, out, err) = waiter.finish(Duration::from_secs(20));
     assert_eq!(status.code(), Some(0), "{err}");
-    assert_eq!(out, "stored\n");
+    assert_eq!(
+        out,
+        "stored: account qa-user is set; use it with hostler run --account qa-user\n"
+    );
     assert!(
         answered.elapsed() < Duration::from_secs(4),
         "{:?}",
@@ -402,7 +405,10 @@ fn set_fields_answer_request() {
     set(&home, &repo, "qa-user", "env", "stage-1");
     let (status, out, err) = waiter.finish(Duration::from_secs(20));
     assert_eq!(status.code(), Some(0), "{err}");
-    assert_eq!(out, "stored\n");
+    assert_eq!(
+        out,
+        "stored: account qa-user is set; use it with hostler run --account qa-user\n"
+    );
     assert!(!out.contains(MARKER) && !err.contains(MARKER));
     assert!(pending(&home).is_empty());
 }

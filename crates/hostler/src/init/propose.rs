@@ -1,5 +1,6 @@
 //! The proposed `hostler.toml` from what init detected (plan P4 Task 5): app ids, one secret
-//! per env-file name (names only, never a value), the heavy commands of the toolchains found,
+//! per env-file and env-template name (names only, never a value; a template's comment is the
+//! purpose, P6), the heavy commands of the toolchains found,
 //! and the agent docs the block goes into. `config::render` turns it into the canonical file, so
 //! a proposal always parses.
 //!
@@ -19,7 +20,10 @@ pub fn propose(root: &Path, detected: &Detected) -> ProjectConfig {
     ProjectConfig {
         name: None,
         apps: apps(detected),
-        secrets: secrets(detected),
+        secrets: secrets(
+            detected,
+            &crate::init::detect::template_purposes(root, detected),
+        ),
         accounts: std::collections::BTreeMap::new(),
         heavy: heavy_commands(root, detected),
         agents: Agents {
@@ -52,17 +56,27 @@ fn apps(detected: &Detected) -> Apps {
     apps
 }
 
-/// One secret per env-file name, in document order (the files, then their names). The name was
-/// read by `dotenv::names`, which accepts only `[A-Z][A-Z0-9_]*`, so it is a valid secret name;
-/// `env` names the variable the file defines. The purpose is a TODO that passes validation and
-/// that doctor warns about.
-fn secrets(detected: &Detected) -> BTreeMap<String, SecretDecl> {
+/// One secret per distinct name of the value files and the templates (P6), sorted by the map.
+/// `dotenv::scan_names` accepts any variable name, so a name that is not a valid secret name
+/// (`[A-Z][A-Z0-9_]*`, at most 64) is left out: the proposal must parse. `env` is not written:
+/// the name is the variable. The purpose is the template's comment above the name when one
+/// exists, else a TODO that passes validation and that doctor warns about.
+fn secrets(
+    detected: &Detected,
+    purposes: &BTreeMap<String, String>,
+) -> BTreeMap<String, SecretDecl> {
     let mut secrets: BTreeMap<String, SecretDecl> = BTreeMap::new();
     for file in &detected.env_files {
         for name in &file.names {
+            if !crate::secrets::valid_secret_name(name) {
+                continue;
+            }
             secrets.entry(name.clone()).or_insert_with(|| SecretDecl {
-                purpose: format!("TODO: say what {name} is for"),
-                env: Some(name.clone()),
+                purpose: purposes
+                    .get(name)
+                    .cloned()
+                    .unwrap_or_else(|| format!("TODO: say what {name} is for")),
+                env: None,
             });
         }
     }
@@ -161,7 +175,8 @@ mod tests {
             ToolchainKind::Node,
         ];
         let kinds: Vec<(ToolchainKind, &str)> = all.iter().map(|kind| (*kind, "x")).collect();
-        let config = propose(root.path(), &detected(&kinds));
+        let detected = detected(&kinds);
+        let config = propose(root.path(), &detected);
         assert!(!config.heavy.is_empty());
         for command in &config.heavy {
             for word in ["test", "lint", "clippy", "fmt", "run-"] {
@@ -171,14 +186,31 @@ mod tests {
                 );
             }
         }
-        let block = crate::init::docs::block_text(&config);
+        let block = crate::init::docs::block_text(&config, crate::init::docs::Facts::of(&detected));
         assert!(
             block.contains(
-                "(`npx react-native run-android`, `./gradlew installDebug`): `hostler \
-                            run --device"
+                "These build with Gradle, so they queue as heavy builds too: `hostler run \
+                 --heavy=gradle --device <alias> -- sh -c 'npx react-native run-android --device \
+                 \"$ANDROID_SERIAL\" --no-packager'` (Metro started separately: `npx react-native \
+                 start`), `hostler run --heavy=gradle --device <alias> -- ./gradlew installDebug`."
             ),
             "{block}"
         );
+        // The React Native CLI ignores `ANDROID_SERIAL`: the line names it (P6 F-1).
+        assert!(
+            block.contains("run-android --device \"$ANDROID_SERIAL\" --no-packager"),
+            "{block}"
+        );
+    }
+
+    fn env_file(path: &str, names: &[&str]) -> EnvFile {
+        EnvFile {
+            path: path.into(),
+            names: names.iter().map(|name| (*name).to_owned()).collect(),
+            kind: crate::contract::init::EnvFileKind::Values,
+            main_checkout: false,
+            unparseable: false,
+        }
     }
 
     fn detected(kinds: &[(ToolchainKind, &str)]) -> Detected {
@@ -215,10 +247,10 @@ mod tests {
             id: "com.example.muse".into(),
             evidence: "androidApp/build.gradle.kts".into(),
         }];
-        detected.env_files = vec![EnvFile {
-            path: ".env.local".into(),
-            names: vec!["JACKETT_API_KEY".into(), "RT_INDEX_API_KEY".into()],
-        }];
+        detected.env_files = vec![env_file(
+            ".env.local",
+            &["JACKETT_API_KEY", "RT_INDEX_API_KEY"],
+        )];
         detected.agent_docs = vec![
             AgentDoc {
                 path: "AGENTS.md".into(),
@@ -243,7 +275,8 @@ mod tests {
             config.secrets["JACKETT_API_KEY"].purpose,
             "TODO: say what JACKETT_API_KEY is for"
         );
-        assert_eq!(config.env_for("JACKETT_API_KEY"), Some("JACKETT_API_KEY"));
+        // `env` is not written: the name is the variable (P6).
+        assert_eq!(config.env_for("JACKETT_API_KEY"), None);
         assert_eq!(config.secrets.len(), 2);
 
         // The proposal is the canonical file and parses back to itself.
@@ -335,14 +368,8 @@ mod tests {
         let plain = root_with(&[]);
         let mut detected = detected(&[]);
         detected.env_files = vec![
-            EnvFile {
-                path: ".env".into(),
-                names: vec!["API_KEY".into()],
-            },
-            EnvFile {
-                path: ".env.local".into(),
-                names: vec!["API_KEY".into()],
-            },
+            env_file(".env", &["API_KEY"]),
+            env_file(".env.local", &["API_KEY"]),
         ];
         let config = propose(plain.path(), &detected);
         assert_eq!(config.secrets.len(), 1);

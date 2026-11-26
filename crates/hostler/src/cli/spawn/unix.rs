@@ -19,6 +19,7 @@ use super::{
     CANNOT_RUN, GATE_CLOSED, GATE_INTERRUPTED, GATE_OPEN, GateDecision, Group, TOKEN_ENV,
     gate_decision, read_gate,
 };
+use crate::cli::output::errln;
 use crate::cli::secret_run::ChildIo;
 use crate::procs::{ProcessIdentity, ProcessTable, RunGroup, identity_of};
 
@@ -340,7 +341,7 @@ pub fn gate_main(fd: u64, _job: Option<&str>, argv: &[OsString]) -> i32 {
     let fd = RawFd::try_from(fd).unwrap_or(-1);
     // SAFETY: F_GETFD only checks that the descriptor is open.
     if fd <= 2 || unsafe { libc::fcntl(fd, libc::F_GETFD) } == -1 {
-        eprintln!("[hostler] __gate: descriptor {fd} is not an open gate");
+        errln!("[hostler] __gate: descriptor {fd} is not an open gate");
         return GATE_CLOSED;
     }
     // SAFETY: the descriptor is open (checked above) and owned by nothing else in this process:
@@ -360,7 +361,7 @@ pub fn gate_main(fd: u64, _job: Option<&str>, argv: &[OsString]) -> i32 {
         return GATE_CLOSED;
     };
     let error = Command::new(program).args(args).exec();
-    eprintln!(
+    errln!(
         "[hostler] cannot run {}: {error}",
         program.to_string_lossy()
     );

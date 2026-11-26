@@ -12,6 +12,7 @@ use anyhow::Context;
 use serde::{Deserialize, Serialize};
 
 use super::value::SecretValue;
+use crate::cli::output::errln;
 use crate::procs::{
     Liveness, ProcessIdentity, ProcessTable, SysProcessTable, current_identity, liveness,
 };
@@ -102,7 +103,7 @@ impl Drop for RunDir {
                 Ok(()) => return,
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
                 Err(_) if i + 1 < tries => std::thread::sleep(Duration::from_millis(100)),
-                Err(e) => eprintln!(
+                Err(e) => errln!(
                     "[hostler] Warning: cannot remove the secret files in {} ({e}); a later run \
                      removes them",
                     self.path.display()

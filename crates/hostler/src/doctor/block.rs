@@ -112,11 +112,16 @@ fn marker_or_refused(problem: &ConfigProblem) -> BlockState {
 
 /// A target the planner left alone (a symlink, or not a regular file): read only inside the
 /// checkout, never written.
-fn unplanned_state(root: &Path, rel: &str, config: &ProjectConfig) -> BlockState {
+fn unplanned_state(
+    root: &Path,
+    rel: &str,
+    config: &ProjectConfig,
+    facts: docs::Facts,
+) -> BlockState {
     match files::read_text(root, rel) {
         Err(ReadRefused::NotFound) => BlockState::NoFile,
         Err(why) => BlockState::Unreadable(why.to_string()),
-        Ok(text) => match docs::is_current(&text, config) {
+        Ok(text) => match docs::is_current(&text, config, facts) {
             Ok(true) => BlockState::Current,
             Ok(false) => BlockState::Symlink,
             Err(problem) => BlockState::Broken { line: problem.line },
@@ -126,31 +131,45 @@ fn unplanned_state(root: &Path, rel: &str, config: &ProjectConfig) -> BlockState
 
 /// One configured `[agents] docs` file, planned on its own (the block text does not depend on
 /// the docs list).
-fn configured_state(root: &Path, rel: &str, config: &ProjectConfig) -> BlockState {
+fn configured_state(
+    root: &Path,
+    rel: &str,
+    config: &ProjectConfig,
+    facts: docs::Facts,
+) -> BlockState {
     // Refused before Task 5's planner, which would open the file (R1-4).
     if let Err(why) = files::project_path(root, rel) {
         return BlockState::Unreadable(why.to_string());
     }
     let mut one = config.clone();
     one.agents.docs = vec![rel.to_owned()];
-    match docs::plan(root, &Detected::default(), &one, true) {
+    match docs::plan(root, &Detected::default(), &one, facts, true) {
         Err(problem) => marker_or_refused(&problem),
         Ok(planned) => match planned.iter().find(|entry| entry.change.path == rel) {
             Some(entry) => planned_state(&entry.change.action),
-            None => unplanned_state(root, rel, config),
+            None => unplanned_state(root, rel, config, facts),
         },
     }
 }
 
 /// Every target's state, by Task 5's placement: `[agents] docs` in its order, else `AGENTS.md`
-/// and a `CLAUDE.md` that neither links to nor imports it.
+/// and a `CLAUDE.md` that neither links to nor imports it. The block's facts are read here, the
+/// way init's detection reads them (`docs::Facts::read`), so doctor and init agree on the text.
 pub(crate) fn states(root: &Path, config: &ProjectConfig) -> Vec<(String, BlockState)> {
+    states_with(root, config, docs::Facts::read(root))
+}
+
+fn states_with(
+    root: &Path,
+    config: &ProjectConfig,
+    facts: docs::Facts,
+) -> Vec<(String, BlockState)> {
     if !config.agents.docs.is_empty() {
         return config
             .agents
             .docs
             .iter()
-            .map(|rel| (rel.clone(), configured_state(root, rel, config)))
+            .map(|rel| (rel.clone(), configured_state(root, rel, config, facts)))
             .collect();
     }
     let detected = Detected {
@@ -166,7 +185,7 @@ pub(crate) fn states(root: &Path, config: &ProjectConfig) -> Vec<(String, BlockS
             .filter(|doc| doc.kind == AgentDocKind::File && doc.path != "AGENTS.md")
             .map(|doc| doc.path.clone()),
     );
-    let planned = match docs::plan(root, &detected, config, false) {
+    let planned = match docs::plan(root, &detected, config, facts, false) {
         Ok(planned) => planned,
         Err(problem) => {
             let path = problem
@@ -188,7 +207,7 @@ pub(crate) fn states(root: &Path, config: &ProjectConfig) -> Vec<(String, BlockS
         .collect();
     for rel in expected {
         if !out.iter().any(|(path, _)| *path == rel) {
-            let state = unplanned_state(root, &rel, config);
+            let state = unplanned_state(root, &rel, config, facts);
             out.push((rel, state));
         }
     }
@@ -198,13 +217,14 @@ pub(crate) fn states(root: &Path, config: &ProjectConfig) -> Vec<(String, BlockS
 /// The `project.docs` fix: Task 5's `bring_current` on each target that needs the block, and
 /// nothing else. The written paths.
 pub(crate) fn bring_current(root: &Path, config: &ProjectConfig) -> Result<Vec<String>, String> {
+    let facts = docs::Facts::read(root);
     let mut written = Vec::new();
-    for (rel, state) in states(root, config) {
+    for (rel, state) in states_with(root, config, facts) {
         if !state.writable() {
             continue;
         }
         written.extend(
-            docs::bring_current(root, &rel, config)
+            docs::bring_current(root, &rel, config, facts)
                 .map_err(|problem| format!("{} (line {})", problem.message, problem.line))?,
         );
     }

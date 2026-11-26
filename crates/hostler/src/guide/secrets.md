@@ -99,6 +99,15 @@ While the database is locked, the last part becomes:
 The database is locked: a person runs hostler unlock, then hostler secret set {NAME}   (or declines: hostler secret decline {short_id})
 ```
 
+When the person has stored the value (or it was already set), the command prints one line on
+stdout and exits 0:
+
+```
+stored: {NAME} is set; use it with hostler run --secret {NAME}
+```
+
+With `--json` the envelope's `data.state` is `stored` instead.
+
 Exit codes:
 
 | Exit | Meaning |
@@ -167,6 +176,50 @@ It is not a data-loss-prevention system:
 - Values shorter than **4 bytes** are refused (`secret_too_short`), because masking them would
   garble ordinary text. A value is at most 64 KiB, must be UTF-8, and may not contain control
   characters other than tab, newline and carriage return.
+
+## Secrets and build daemons
+
+Masking covers the console only. A build tool with a long-lived background process writes a state
+of its own, and a value it got through the environment can reach that state:
+
+- **A Gradle daemon that a `--secret` build starts keeps the value in its launch environment for
+  its whole life.** Later builds in the same daemon, without the secret, do not see the value in
+  the build itself, but the process environment still has it, and it stays after other projects
+  reuse that daemon. Whether your build starts one depends on whether a compatible idle daemon
+  exists, so it is not yours to control.
+- **The configuration cache.** Its entries are encrypted, but the key sits next to them in the
+  Gradle user home, so treat an entry as a persistent copy. When a task read the variable at
+  execution time (`System.getenv` inside the task), a reused entry did not carry the value into
+  the later build and the report named neither the variable nor the value. A read at
+  configuration time makes the variable a cache input instead, with a fingerprint of its value,
+  so do not rely on that observation: use `--no-configuration-cache`.
+- **Anything a task or a test prints lands in files nothing masks:** the daemon's log, the test
+  results and the reports under the module's `build/`, and a cached copy in the build cache of
+  the Gradle user home shared by every project. So never print a value.
+
+That is why every Gradle run that takes a secret adds four flags:
+
+```sh
+hostler run --heavy=gradle --secret API_KEY -- ./gradlew :app:integrationTest \
+  --no-daemon --no-configuration-cache --no-build-cache \
+  -Pkotlin.compiler.execution.strategy=in-process
+```
+
+- `--no-daemon` leaves no long-lived daemon: Gradle may still fork a single-use one, which exits
+  with the build.
+- `--no-configuration-cache` writes no configuration-cache entry and no report.
+- `--no-build-cache` keeps a printed value out of the shared build cache.
+- `-Pkotlin.compiler.execution.strategy=in-process` compiles Kotlin in the build's own JVM, so no
+  compile daemon inherits the environment.
+
+The build's own files still keep whatever they printed; the flags remove the copies a build makes
+of a value it was given.
+
+A secret compiled into an app (an Android `BuildConfig` field, say) is meant to end up in plain
+text in the build outputs and the artifact: the generated sources and intermediates under
+`build/`, and the APK. Clean `build/` when you are done, and never share such a build.
+`scripts/secret-probe.py` does not scan those build outputs for that reason: under `build/` it
+reads only the test results and the reports.
 
 ## Nested runs
 

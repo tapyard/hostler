@@ -30,6 +30,7 @@ use super::run::{self, EXIT_CANNOT_RUN, EXIT_QUEUE, Heavy, RunArgs};
 use super::secret_run::{self, ChildIo, EXIT_REFUSED, SECRET_RUN_ENV};
 use super::spawn::{self, Group};
 use super::{wait, workspace};
+use crate::cli::output::errln;
 use crate::client::Client;
 use crate::contract::accounts::{AccountMaterialize, MaterializedAccount};
 use std::collections::BTreeMap;
@@ -328,7 +329,7 @@ pub(crate) async fn ready_device(
             crate::contract::devices::errors::device_not_ready(&alias),
         ));
     }
-    eprintln!(
+    errln!(
         "[hostler] Booting {} (headless); this can take a few minutes — Ctrl+C releases it.",
         sanitize_for_terminal(&alias)
     );
@@ -345,7 +346,7 @@ pub(crate) async fn ready_device(
     let booted = tokio::select! {
         biased;
         code = stop.interrupt() => {
-            eprintln!(
+            errln!(
                 "[hostler] Interrupted; releasing {} (hostler finishes the boot and shuts it down \
                  when nobody claims it).",
                 sanitize_for_terminal(&alias)
@@ -627,7 +628,7 @@ impl Claims {
                 Ok(Err(e)) if crate::client::is_sandbox_denied(&e) => return Err(e),
                 Ok(Err(e)) if e.code == ErrorCode::ServiceUnavailable => {
                     if self.ending && self.end_by.is_none() {
-                        eprintln!(
+                        errln!(
                             "[hostler] The service is not answering; retrying the release for up \
                              to {}.",
                             wait::duration_text(RETRY_BUDGET)
@@ -714,7 +715,7 @@ impl Claims {
             }
         }
         for line in lines {
-            eprintln!("{line}");
+            errln!("{line}");
         }
         code
     }
@@ -729,7 +730,7 @@ impl Claims {
             let mut said: Option<Instant> = None;
             while self.seizing(&h.claim.resource.id).await == Some(true) {
                 if said.is_none_or(|at| at.elapsed() >= wait::PRINT_EVERY) {
-                    eprintln!(
+                    errln!(
                         "[hostler] {display} is being taken over; waiting for it to finish before \
                          releasing — this is waiting, not hanging."
                     );
@@ -841,7 +842,7 @@ pub(crate) async fn main(args: RunArgs, max_wait: Option<Duration>) -> i32 {
     if let Some(name) = &args.account
         && !crate::contract::accounts::valid_account_name(name)
     {
-        eprintln!(
+        errln!(
             "[hostler] {}",
             crate::contract::accounts::INVALID_ACCOUNT_NAME
         );
@@ -858,12 +859,12 @@ pub(crate) async fn main(args: RunArgs, max_wait: Option<Duration>) -> i32 {
     let device_arg = match args.device.as_deref().map(parse_device_arg).transpose() {
         Ok(arg) => arg,
         Err(e) => {
-            eprintln!("[hostler] {e}");
+            errln!("[hostler] {e}");
             return EXIT_USAGE;
         }
     };
     let confirmation_refused = || {
-        eprintln!(
+        errln!(
             "[hostler] --confirmation names the resource to take over: screen, the account's \
              name, or the device's alias."
         );
@@ -1071,7 +1072,7 @@ pub(crate) async fn main(args: RunArgs, max_wait: Option<Duration>) -> i32 {
         };
         claims.taken.push((shown, held));
         if let Some(code) = stop.interrupted() {
-            eprintln!("[hostler] Interrupted; not running.");
+            errln!("[hostler] Interrupted; not running.");
             return claims.finish(code, None, None).await;
         }
     }
@@ -1102,7 +1103,7 @@ pub(crate) async fn main(args: RunArgs, max_wait: Option<Duration>) -> i32 {
             }
         }
         if let Some(reason) = claim_wait::sessions_unknown(&mut claims.client).await {
-            eprintln!("{}", claim_wait::sessions_unknown_line(&reason));
+            errln!("{}", claim_wait::sessions_unknown_line(&reason));
         }
     }
 
@@ -1126,7 +1127,7 @@ pub(crate) async fn main(args: RunArgs, max_wait: Option<Duration>) -> i32 {
             Ok(account) => account,
             Err(e) => {
                 let code = if taken_over(&e) {
-                    eprintln!(
+                    errln!(
                         "[hostler] account {} was taken over before the command started; not \
                          running.",
                         args.account.as_deref().unwrap_or_default()
@@ -1148,7 +1149,7 @@ pub(crate) async fn main(args: RunArgs, max_wait: Option<Duration>) -> i32 {
         io.masks = Some(Arc::new(merged_mask(&values)));
     }
     if let Some(code) = stop.interrupted() {
-        eprintln!("[hostler] Interrupted; not running.");
+        errln!("[hostler] Interrupted; not running.");
         return claims.finish(code, None, None).await;
     }
 
@@ -1330,31 +1331,29 @@ fn gave_code(gave: Gave, shown: &str, stop: &Stop) -> i32 {
             let limit = stop
                 .max_wait()
                 .map_or_else(String::new, wait::duration_text);
-            eprintln!(
+            errln!(
                 "[hostler] Gave up after {limit} waiting for {shown}; the request was withdrawn."
             );
             EXIT_QUEUE
         }
         Gave::Busy { position, of } => {
-            eprintln!(
+            errln!(
                 "[hostler] {shown} is busy (you would be {position} of {of}); not waiting \
                  (--no-wait)."
             );
             EXIT_QUEUE
         }
         Gave::Interrupted(code) => {
-            eprintln!("[hostler] Interrupted; the request was withdrawn.");
+            errln!("[hostler] Interrupted; the request was withdrawn.");
             code
         }
         Gave::WithdrawnElsewhere => {
-            eprintln!(
-                "[hostler] The request for {shown} was withdrawn by an operator; not running."
-            );
+            errln!("[hostler] The request for {shown} was withdrawn by an operator; not running.");
             EXIT_QUEUE
         }
         Gave::Deadlock(e) => refuse(&e),
         Gave::Failed(e) if taken_over(&e) => {
-            eprintln!("{}", run::TAKEN_OVER);
+            errln!("{}", run::TAKEN_OVER);
             print_error(&e);
             EXIT_REFUSED
         }
@@ -1420,11 +1419,11 @@ async fn heavy_slot(
     let signals = signals.and_then(Result::ok);
     match outcome {
         Err(e) if e.code == ErrorCode::QueueBusy => {
-            eprintln!("[hostler] {}", e.message);
+            errln!("[hostler] {}", e.message);
             Err(EXIT_QUEUE)
         }
         Err(e) if taken_over(&e) => {
-            eprintln!("{}", run::TAKEN_OVER);
+            errln!("{}", run::TAKEN_OVER);
             Err(EXIT_REFUSED)
         }
         Err(e) => {
@@ -1434,7 +1433,7 @@ async fn heavy_slot(
         Ok(AcquireOutcome::Granted { .. }) => {
             if stop.is_some() {
                 let waited = Instant::now().saturating_duration_since(deadline.started);
-                eprintln!(
+                errln!(
                     "[hostler] Slot granted after {}.",
                     wait::duration_text(waited)
                 );
@@ -1443,14 +1442,14 @@ async fn heavy_slot(
         }
         Ok(AcquireOutcome::Reentrant) => Ok((None, signals)),
         Ok(AcquireOutcome::Busy { position, of }) => {
-            eprintln!(
+            errln!(
                 "[hostler] The heavy slot is busy (you would be {position} of {of}); not \
                  waiting (--no-wait)."
             );
             Err(EXIT_QUEUE)
         }
         Ok(AcquireOutcome::Finished { .. }) => {
-            eprintln!("[hostler] The request was withdrawn by an operator; not running.");
+            errln!("[hostler] The request was withdrawn by an operator; not running.");
             Err(EXIT_QUEUE)
         }
         Ok(AcquireOutcome::Queued { .. }) => {
@@ -1479,7 +1478,7 @@ async fn run_registered(
     let mut spawned = match spawned {
         Ok(spawned) => spawned,
         Err(e) => {
-            eprintln!("[hostler] cannot run {program}: {e:#}");
+            errln!("[hostler] cannot run {program}: {e:#}");
             if let Some(heavy) = heavy.as_mut() {
                 heavy.release(EXIT_CANNOT_RUN).await;
             }
@@ -1506,7 +1505,7 @@ async fn run_registered(
     if let Some(files) = &files
         && let Err(e) = files.record_child(&spawned.identity())
     {
-        eprintln!("[hostler] {e:#}");
+        errln!("[hostler] {e:#}");
         not_running!(EXIT_REFUSED);
     }
     run::kill_self_if("HOSTLER_TEST_KILL_BEFORE_GATE");
@@ -1522,7 +1521,7 @@ async fn run_registered(
             Ok(_) => {}
             // L33 (a plan is live) or L27's end of it (seized or reaped meanwhile).
             Err(e) if ended_before_start(&e) => {
-                eprintln!(
+                errln!(
                     "[hostler] {display} was taken over before the command started; not \
                      running."
                 );
@@ -1542,11 +1541,11 @@ async fn run_registered(
         });
         match slot.call(started).await {
             Err(e) if taken_over(&e) => {
-                eprintln!("{}", run::TAKEN_OVER);
+                errln!("{}", run::TAKEN_OVER);
                 not_running!(EXIT_REFUSED);
             }
             Err(e) if matches!(e.code, ErrorCode::Withdrawn | ErrorCode::UnknownEntry) => {
-                eprintln!("[hostler] The request was withdrawn by an operator; not running.");
+                errln!("[hostler] The request was withdrawn by an operator; not running.");
                 not_running!(EXIT_QUEUE);
             }
             // As in P1: an undelivered `heavy.started` only leaves the group unseen.
@@ -1554,7 +1553,7 @@ async fn run_registered(
         }
     }
     if let Err(e) = spawned.release_gate() {
-        eprintln!("[hostler] {e:#}");
+        errln!("[hostler] {e:#}");
     }
     let code = run::wait_blocking(move || spawned.wait()).await;
     let exited = Instant::now();

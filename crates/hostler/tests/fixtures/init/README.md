@@ -12,3 +12,6 @@ project data: every env-file value is a marker, and every app id is `com.example
 - `cargo/`, `node/`, `empty/` — one toolchain each, and nothing at all.
 - `deep/` — a tree past the walk's bounds: an id at depth 4, a skipped `node_modules`, and a
   symlink loop the test creates.
+- `muse/` — shaped like a KMP pilot project: no `.env.local`, and `scripts/agent/local-env.example`
+  (depth 3) with a header comment, a blank line, then a comment line above each pair, empty
+  values.

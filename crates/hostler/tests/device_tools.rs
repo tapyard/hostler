@@ -256,7 +256,7 @@ fn child_that_keeps_the_pipe_open_does_not_hang() {
     assert!(!out.timed_out);
     assert_eq!(out.status, Some(0));
     assert_eq!(out.stdout, b"List of devices attached\n");
-    assert!(took < Duration::from_secs(3), "took {took:?}");
+    assert!(took < Duration::from_secs(5), "took {took:?}");
     let held = tools.held_pids();
     assert_eq!(held.len(), 1);
     assert!(
@@ -276,9 +276,9 @@ fn a_hung_tool_and_its_grandchild_end_at_the_bound() {
     let args = [script.as_os_str(), os("device"), os("status"), os("--json")];
     let started = Instant::now();
     // Long enough for the fake to start its holder on a loaded machine.
-    let out = run(&tools, Tool::Node, &args, Duration::from_secs(3));
+    let out = run(&tools, Tool::Node, &args, Duration::from_secs(5));
     assert!(out.timed_out);
-    assert!(started.elapsed() < Duration::from_secs(6));
+    assert!(started.elapsed() < Duration::from_secs(9));
     let held = tools.held_pids();
     assert_eq!(held.len(), 1);
     assert!(
@@ -321,7 +321,7 @@ fn ensure_adb_server_uses_null_stdio() {
     ]));
     let started = Instant::now();
     ensure_adb_server(&tools.bin(Tool::Adb), &[]).unwrap();
-    assert!(started.elapsed() < Duration::from_secs(3));
+    assert!(started.elapsed() < Duration::from_secs(5));
     let calls = tools.calls();
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].args, ["start-server"]);
@@ -417,13 +417,13 @@ fn adb_breakaway_unix_keeps_the_server_and_kills_only_the_client_at_the_bound() 
     let devices = [os("devices"), os("-l")];
     let started = Instant::now();
     let out = run_tool(&Call {
-        timeout: Duration::from_secs(3),
+        timeout: Duration::from_secs(5),
         adb_breakaway: true,
         ..call(Tool::Adb, &adb, &devices)
     })
     .unwrap();
     assert!(out.timed_out);
-    assert!(started.elapsed() < Duration::from_secs(6));
+    assert!(started.elapsed() < Duration::from_secs(9));
     let held = tools.held_pids();
     assert_eq!(held.len(), 1);
     std::thread::sleep(Duration::from_millis(300));

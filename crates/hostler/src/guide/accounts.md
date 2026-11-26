@@ -73,7 +73,9 @@ hostler account requests [--json]
   name, fields, age and the sanitized reason. Use `--json` instead of parsing text.
 
 The states are `pending`, `stored`, `declined`, `withdrawn` (the requester died or Ctrl+C) and
-`timed_out`. Exit codes:
+`timed_out`. When the person has stored the fields (or they were already set), the command prints
+one line on stdout, `stored: account {NAME} is set; use it with hostler run --account {NAME}`;
+with `--json` the envelope's `data.state` is `stored` instead. Exit codes:
 
 | Exit | Meaning |
 |---|---|

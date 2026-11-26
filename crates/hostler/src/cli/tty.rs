@@ -14,6 +14,8 @@ use std::time::{Duration, Instant};
 use serde_json::json;
 use zeroize::Zeroizing;
 
+#[cfg(debug_assertions)]
+use crate::cli::output::errln;
 use crate::cli::wait::duration_text;
 use crate::contract::secrets::errors;
 use crate::contract::{ErrorCode, HostlerError};
@@ -197,7 +199,7 @@ impl Tty {
             }
             #[cfg(debug_assertions)]
             Source::TestFile(rx) => {
-                eprintln!("{prompt}");
+                errln!("{prompt}");
                 match rx.recv_timeout(self.idle) {
                     Ok(Ok(line)) => Ok(Some(line)),
                     Ok(Err(_)) => Err(not_interactive("unreadable test input".into())),
@@ -1109,6 +1111,8 @@ mod platform {
 
 #[cfg(windows)]
 mod platform {
+    #[cfg(debug_assertions)]
+    use crate::cli::output::errln;
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use std::sync::{Mutex, PoisonError, mpsc};
     use std::time::{Duration, Instant};
@@ -1401,7 +1405,7 @@ mod platform {
         };
         #[cfg(debug_assertions)]
         if std::env::var_os("HOSTLER_TEST_PROMPT_TRACE").is_some() {
-            eprintln!("[hostler-trace] ReadConsoleW ok={ok} read={read} error={error}");
+            errln!("[hostler-trace] ReadConsoleW ok={ok} read={read} error={error}");
         }
         match (ok, read) {
             (false, _) if error == ERROR_OPERATION_ABORTED => ConsoleRead::Aborted,

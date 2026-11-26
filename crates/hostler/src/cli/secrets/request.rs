@@ -14,7 +14,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tokio::time::Instant as TokioInstant;
 
-use crate::cli::output::{self, report};
+use crate::cli::output::{self, errln, out_json, outln, report};
 use crate::cli::secrets::{checked_name, current_project, internal};
 use crate::cli::{spawn, wait};
 use crate::client::Client;
@@ -119,14 +119,18 @@ fn finish(json: bool, result: Result<SecretRequestInfo, HostlerError>, code: u8)
                 error: Some(e),
             },
         };
-        println!(
-            "{}",
-            serde_json::to_string(&envelope).expect("an envelope always encodes")
-        );
+        out_json(&envelope);
     } else if let Err(e) = &result {
         output::print_error(e);
     }
     code
+}
+
+/// The human line of a stored request: the person stored the value, and how the agent uses it
+/// (P6 F3; a bare `stored` read as if the agent had stored something).
+fn stored_line(name: &str) -> String {
+    let name = sanitize_for_terminal(name);
+    format!("stored: {name} is set; use it with hostler run --secret {name}")
 }
 
 /// The exit code and human output of a decided state.
@@ -134,19 +138,19 @@ fn decided(json: bool, info: SecretRequestInfo) -> u8 {
     let code = match info.state {
         RequestState::Stored => {
             if !json {
-                println!("stored");
+                outln!("{}", stored_line(&info.name));
             }
             0
         }
         RequestState::Declined => {
             if !json {
-                println!("declined");
+                outln!("declined");
             }
             1
         }
         RequestState::Withdrawn | RequestState::TimedOut => {
             // A status line: on stderr with `--json` too.
-            eprintln!(
+            errln!(
                 "[hostler] The request for {} was withdrawn by an operator, or because its \
                  requester was gone; not waiting any more.",
                 info.name
@@ -230,7 +234,7 @@ async fn wait_for_answer(
         let changed = printed.is_none_or(|(_, shown)| shown != locked);
         if printed.is_none_or(|(at, _)| wait::should_print(at, now, changed)) {
             let waited = now.saturating_duration_since(stop.since);
-            eprintln!(
+            errln!(
                 "{}",
                 request_line(
                     &waiter.req.name,
@@ -351,12 +355,12 @@ async fn give_up(
     match stopped {
         Stopped::TimedOut => {
             let limit = max_wait.map_or_else(String::new, wait::duration_text);
-            eprintln!(
+            errln!(
                 "[hostler] Gave up after {limit} waiting for {}; {outcome}.",
                 waiter.req.name
             );
         }
-        Stopped::Interrupted => eprintln!("[hostler] Interrupted; {outcome}."),
+        Stopped::Interrupted => errln!("[hostler] Interrupted; {outcome}."),
     }
     if json {
         finish(json, answer, code)
@@ -570,23 +574,34 @@ fn now_ms() -> i64 {
         .map_or(0, |d| d.as_millis() as i64)
 }
 
+// `report` takes a `fn(&T)` for the answer's `T`, here a `Vec`.
+#[allow(clippy::ptr_arg)]
 fn print_requests(requests: &Vec<SecretRequestInfo>) {
     if requests.is_empty() {
-        println!("no pending secret requests");
+        outln!("no pending secret requests");
         return;
     }
-    let now = now_ms();
-    for r in requests {
-        let age = Duration::from_millis((now - r.created_at_ms).max(0) as u64);
-        println!(
-            "{}  {}  {}  {} ago  {}",
-            short_id(&r.id),
-            sanitize_for_terminal(&r.project_name),
-            r.name,
-            wait::duration_text(age),
-            sanitize_for_terminal(&r.reason)
-        );
+    for line in request_lines(requests, now_ms()) {
+        outln!("{line}");
     }
+}
+
+/// One aligned line per pending request: id, project, NAME, age, reason (P6 F-4).
+fn request_lines(requests: &[SecretRequestInfo], now: i64) -> Vec<String> {
+    let rows: Vec<Vec<String>> = requests
+        .iter()
+        .map(|r| {
+            let age = Duration::from_millis((now - r.created_at_ms).max(0) as u64);
+            vec![
+                short_id(&r.id).to_string(),
+                sanitize_for_terminal(&r.project_name),
+                sanitize_for_terminal(&r.name),
+                format!("{} ago", wait::duration_text(age)),
+                sanitize_for_terminal(&r.reason),
+            ]
+        })
+        .collect();
+    output::columns(&rows)
 }
 
 /// `<id|NAME>`: a valid secret NAME declines every pending request for it in this project;
@@ -622,7 +637,7 @@ pub fn main_decline(target: String, json: bool) -> ExitCode {
 
 fn print_declined(declined: &Vec<SecretRequestInfo>) {
     for r in declined {
-        println!(
+        outln!(
             "declined {} ({} for project {})",
             short_id(&r.id),
             r.name,
@@ -634,6 +649,53 @@ fn print_declined(declined: &Vec<SecretRequestInfo>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// P6 F-4: the pending-request list aligns to its content.
+    #[test]
+    fn request_columns_size_to_their_content() {
+        let request =
+            |id: &str, project: &str, name: &str, age_ms, reason: &str| SecretRequestInfo {
+                id: id.into(),
+                project_id: "p".into(),
+                project_name: project.into(),
+                name: name.into(),
+                reason: reason.into(),
+                state: RequestState::Pending,
+                requester_pid: 1,
+                created_at_ms: 1_000_000_i64 - age_ms,
+                answered_at_ms: None,
+            };
+        let requests = [
+            request(
+                "1a2b3c4d-0000-4000-8000-000000000000",
+                "muse-pilot-a",
+                "JACKETT_API_KEY",
+                185_000,
+                "e2e",
+            ),
+            request("ffff0000-0000", "b", "X", 5_000, "why"),
+        ];
+        assert_eq!(
+            request_lines(&requests, 1_000_000),
+            [
+                "1a2b3c4d  muse-pilot-a  JACKETT_API_KEY  3 min ago  e2e",
+                "ffff0000  b             X                5 s ago    why",
+            ]
+        );
+    }
+
+    /// P6 F3: who stored what, and how to use it; a name is text, never terminal control.
+    #[test]
+    fn stored_line_says_the_secret_is_set_and_how_to_use_it() {
+        assert_eq!(
+            stored_line("API_KEY"),
+            "stored: API_KEY is set; use it with hostler run --secret API_KEY"
+        );
+        assert_eq!(
+            stored_line("A\u{1b}[2J"),
+            "stored: A\u{FFFD}[2J is set; use it with hostler run --secret A\u{FFFD}[2J"
+        );
+    }
 
     #[test]
     fn request_line_shapes() {

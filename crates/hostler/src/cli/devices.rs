@@ -17,7 +17,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-use crate::cli::output::{self, print_error};
+use crate::cli::output::{self, errln, out_json, outln, print_error};
 use crate::cli::secrets::PERSON_ONLY;
 use crate::cli::status::{held_part, taker_of};
 use crate::cli::tty::Tty;
@@ -142,7 +142,7 @@ pub enum DevicesCommand {
         json: bool,
     },
     /// Release one device from the wait for agent-device sessions while agent-device cannot be
-    /// read (L54). It stops nothing.
+    /// read. It stops nothing.
     #[command(name = "forget-sessions", after_help = PERSON_ONLY)]
     ForgetSessions {
         /// The device's alias.
@@ -178,7 +178,7 @@ pub fn main(args: DevicesArgs) -> ExitCode {
     {
         Ok(runtime) => runtime,
         Err(e) => {
-            eprintln!("[hostler] cannot start the async runtime: {e}");
+            errln!("[hostler] cannot start the async runtime: {e}");
             return ExitCode::FAILURE;
         }
     };
@@ -241,10 +241,7 @@ impl Failure {
                 data: None,
                 error: Some(self.error),
             };
-            println!(
-                "{}",
-                serde_json::to_string(&envelope).expect("an envelope always encodes")
-            );
+            out_json(&envelope);
         } else {
             print_error(&self.error);
         }
@@ -339,10 +336,7 @@ fn print_envelope<T: Serialize>(data: &T) {
         data: Some(data),
         error: None,
     };
-    println!(
-        "{}",
-        serde_json::to_string(&envelope).expect("an envelope always encodes")
-    );
+    out_json(&envelope);
 }
 
 fn decode<T: DeserializeOwned>(value: Value) -> Result<T, HostlerError> {
@@ -453,7 +447,7 @@ async fn add(device: String, alias: Option<String>, json: bool) -> ExitCode {
     }
     .await;
     emit(result, json, |info| {
-        println!(
+        outln!(
             "[hostler] Registered {} as {}.",
             model_of(info),
             display_of(info)
@@ -494,7 +488,7 @@ async fn rename(device: String, alias: String, json: bool) -> ExitCode {
     }
     .await;
     emit(result, json, |info| {
-        println!("[hostler] {} is now {}.", model_of(info), display_of(info))
+        outln!("[hostler] {} is now {}.", model_of(info), display_of(info))
     })
 }
 
@@ -505,7 +499,7 @@ async fn note(device: String, text: Option<String>, clear: bool, json: bool) -> 
     }
     .await;
     emit(result, json, |info| {
-        println!(
+        outln!(
             "[hostler] Note {} on {}.",
             if info.note.is_some() {
                 "set"
@@ -552,7 +546,7 @@ async fn remove(device: String, json: bool) -> ExitCode {
             if json {
                 print_envelope(&answer);
             } else {
-                println!(
+                outln!(
                     "[hostler] Removed {alias}. Nothing on the device changed; it stays on the \
                      machine."
                 );
@@ -579,7 +573,7 @@ async fn reserve(device: String, json: bool) -> ExitCode {
     }
     .await;
     emit(result, json, |claim| {
-        println!(
+        outln!(
             "[hostler] Reserved {} for {}.",
             sanitize(&claim.resource.display),
             sanitize(&claim.workspace.path)
@@ -608,7 +602,7 @@ async fn unreserve(device: String, json: bool) -> ExitCode {
                 // `claims.unreserve` answers nothing; the envelope wraps that answer.
                 print_envelope(&());
             } else {
-                println!(
+                outln!(
                     "[hostler] Released the reservation of {}.",
                     display_of(&info)
                 );
@@ -696,7 +690,7 @@ async fn forget_sessions(alias: String, json: bool) -> ExitCode {
     }
     .await;
     emit(result, json, |(record, alias)| {
-        println!(
+        outln!(
             "[hostler] Forgot {} session(s) on {alias}; stops nothing: if a session still runs on \
              {alias}, agent-device will refuse the next one.",
             record.sessions.len()
@@ -733,7 +727,7 @@ async fn tools(
             let env = android_env();
             let (detected, skipped) = detect_set(&path_var, &registry, env.clone());
             for dir in skipped {
-                eprintln!(
+                errln!(
                     "[hostler] skipped {dir} (project-local): prefers global installs",
                     dir = sanitize(&dir)
                 );
@@ -743,7 +737,7 @@ async fn tools(
                     && !detected.android_env.contains_key(name)
                     && crate::devices::service::path_valued_env(name)
                 {
-                    eprintln!(
+                    errln!(
                         "[hostler] ignored {name}={} (not an absolute path)",
                         sanitize(value)
                     );
@@ -770,7 +764,7 @@ async fn tools(
                 ));
             };
             if path_is_project_local(Path::new(&absolute), &registry) {
-                eprintln!("[hostler] warning: this path goes away with its checkout");
+                errln!("[hostler] warning: this path goes away with its checkout");
             }
             set.detected_script = Some(script.to_string_lossy().into_owned());
             set.agent_device = Some(absolute);
@@ -786,12 +780,12 @@ async fn tools(
                 ("node", set.node.as_deref()),
             ] {
                 if let Some(value) = value {
-                    eprintln!("[hostler] recorded {label}: {}", sanitize(value));
+                    errln!("[hostler] recorded {label}: {}", sanitize(value));
                 }
             }
             for (name, value) in &set.android_env {
                 if !value.is_empty() {
-                    eprintln!("[hostler] recorded {name}: {}", sanitize(value));
+                    errln!("[hostler] recorded {name}: {}", sanitize(value));
                 }
             }
         }
@@ -1080,7 +1074,7 @@ fn print_list(snapshot: &DevicesSnapshot, claims: &ClaimsSnapshot, all: bool) {
         snapshot.devices.iter().filter(|d| d.registered).collect();
     registered.sort_by_key(|a| display_of(a));
     for info in registered {
-        println!(
+        outln!(
             "{}",
             list_line(info, state(&info.resource), now, &snapshot.tools)
         );
@@ -1091,16 +1085,16 @@ fn print_list(snapshot: &DevicesSnapshot, claims: &ClaimsSnapshot, all: bool) {
     for info in unregistered {
         // A new physical device is always shown; an unregistered virtual one only with --all.
         if info.kind == DeviceKind::Physical || all {
-            println!("{}", new_line(info));
+            outln!("{}", new_line(info));
         }
     }
     if all {
         for transport in &snapshot.unidentified {
-            println!("{}", unidentified_line(transport));
+            outln!("{}", unidentified_line(transport));
         }
     } else if !snapshot.unidentified.is_empty() {
         let n = snapshot.unidentified.len();
-        println!(
+        outln!(
             "{n} transport{} cannot be identified: hostler devices list --all",
             if n == 1 { "" } else { "s" }
         );
@@ -1112,7 +1106,7 @@ fn print_list(snapshot: &DevicesSnapshot, claims: &ClaimsSnapshot, all: bool) {
 /// into `tools.problems` too).
 pub(crate) fn print_problems(snapshot: &DevicesSnapshot) {
     for line in problem_lines(snapshot) {
-        println!("{line}");
+        outln!("{line}");
     }
 }
 
@@ -1139,24 +1133,24 @@ fn problem_lines(snapshot: &DevicesSnapshot) -> Vec<String> {
 fn print_show(detail: &DeviceDetail, ours: &ThisProject) {
     let info = &detail.info;
     let now = SystemClock.now_ms();
-    println!(
+    outln!(
         "{} — {} ({})",
         display_of(info),
         model_of(info),
         platform_kind(info)
     );
-    println!("  id: {}", sanitize(&info.resource.0));
+    outln!("  id: {}", sanitize(&info.resource.0));
     if let Some(os) = &info.os_version {
-        println!("  os: {}", sanitize(os));
+        outln!("  os: {}", sanitize(os));
     }
-    println!("  transports: {}", transports_text(info));
-    println!(
+    outln!("  transports: {}", transports_text(info));
+    outln!(
         "  state: {}, {}",
         connection_text(info),
         if info.ready { "ready" } else { "not ready" }
     );
-    println!("  telemetry: {}", telemetry_text(info.telemetry.as_ref()));
-    println!(
+    outln!("  telemetry: {}", telemetry_text(info.telemetry.as_ref()));
+    outln!(
         "  registered: {}",
         if !info.registered {
             "no".to_owned()
@@ -1166,44 +1160,44 @@ fn print_show(detail: &DeviceDetail, ours: &ThisProject) {
             "yes (by an agent)".to_owned()
         }
     );
-    println!(
+    outln!(
         "  first seen: {}; last seen: {}",
         seen_text(now, info.first_seen_ms),
         seen_text(now, info.last_seen_ms)
     );
     if let Some(note) = &info.note {
-        println!("  note: {}", sanitize(note));
+        outln!("  note: {}", sanitize(note));
     }
     if info.booted_by_hostler {
-        println!("  hostler booted it; it shuts down 2 minutes after its last claim.");
+        outln!("  hostler booted it; it shuts down 2 minutes after its last claim.");
     }
     if info.shutting_down {
-        println!("  shutting down");
+        outln!("  shutting down");
     }
     if info.removing {
-        println!("  being removed");
+        outln!("  being removed");
     }
     if info.checking_sessions {
-        println!("  checking for agent-device sessions");
+        outln!("  checking for agent-device sessions");
     }
     if !info.sessions.is_empty() {
-        println!("  sessions:");
+        outln!("  sessions:");
         for session in &info.sessions {
-            println!("    {}", session_text(session, now, None));
+            outln!("    {}", session_text(session, now, None));
         }
     }
     if !detail.forgets.is_empty() {
-        println!("  forget-sessions:");
+        outln!("  forget-sessions:");
         for forget in &detail.forgets {
-            println!("    {}", forget_line(forget, now));
+            outln!("    {}", forget_line(forget, now));
         }
     }
     match detail.snapshot_at_ms {
-        Some(at) => println!("  apps (snapshot {} ago):", age_text(now, at)),
-        None => println!("  apps: no snapshot yet"),
+        Some(at) => outln!("  apps (snapshot {} ago):", age_text(now, at)),
+        None => outln!("  apps: no snapshot yet"),
     }
     for app in &detail.apps {
-        println!(
+        outln!(
             "    {}",
             app_line(app, now, ours.has(info.platform, &app.app_id))
         );
@@ -1212,12 +1206,12 @@ fn print_show(detail: &DeviceDetail, ours: &ThisProject) {
 
 fn print_installs(events: &[InstallEvent], ours: &ThisProject) {
     if events.is_empty() {
-        println!("no install changes");
+        outln!("no install changes");
         return;
     }
     let now = SystemClock.now_ms();
     for event in events {
-        println!("{}", install_line(event, now, ours.marks(event)));
+        outln!("{}", install_line(event, now, ours.marks(event)));
     }
 }
 
@@ -1228,11 +1222,11 @@ fn print_tools(status: &ToolStatus) {
         .as_deref()
         .map(sanitize)
         .unwrap_or_else(|| "not found".to_owned());
-    println!("adb: {adb}");
+    outln!("adb: {adb}");
     if let AdbState::Foreign { version } = status.adb_state {
-        println!("  another adb (version {version}) owns the adb server");
+        outln!("  another adb (version {version}) owns the adb server");
     }
-    println!(
+    outln!(
         "emulator: {}",
         status
             .emulator
@@ -1240,11 +1234,11 @@ fn print_tools(status: &ToolStatus) {
             .map(sanitize)
             .unwrap_or_else(|| "not found".to_owned())
     );
-    println!(
+    outln!(
         "xcrun: {}",
         if status.xcrun { "found" } else { "not found" }
     );
-    println!(
+    outln!(
         "ideviceinfo: {}",
         status
             .ideviceinfo
@@ -1252,7 +1246,7 @@ fn print_tools(status: &ToolStatus) {
             .map(sanitize)
             .unwrap_or_else(|| "not found".to_owned())
     );
-    println!(
+    outln!(
         "agent-device: {}",
         match (&status.agent_device, &status.node) {
             (Some(version), Some(node)) => {
@@ -1266,7 +1260,7 @@ fn print_tools(status: &ToolStatus) {
         }
     );
     if status.agent_device_in_use {
-        println!("  agent-device is in use on this machine");
+        outln!("  agent-device is in use on this machine");
     }
     let sessions = if let Some(reason) = &status.sessions_reason {
         format!("unknown ({})", sanitize(reason))
@@ -1278,16 +1272,16 @@ fn print_tools(status: &ToolStatus) {
             None => "known".to_owned(),
         }
     };
-    println!("sessions: {sessions}");
+    outln!("sessions: {sessions}");
     for problem in &status.problems {
-        println!("problem: {}", sanitize(problem));
+        outln!("problem: {}", sanitize(problem));
     }
 }
 
 fn print_person_device(info: &DeviceInfo) {
-    eprintln!("{}", model_of(info));
-    eprintln!("  transport: {}", transports_text(info));
-    eprintln!(
+    errln!("{}", model_of(info));
+    errln!("  transport: {}", transports_text(info));
+    errln!(
         "  os: {}",
         info.os_version
             .as_deref()
@@ -1303,20 +1297,20 @@ fn print_forget_preview(info: &DeviceInfo, tools: &ToolStatus) {
             .sessions_reason
             .as_deref()
             .unwrap_or("its status cannot be read");
-        eprintln!(
+        errln!(
             "closed until agent-device can be read ({})",
             sanitize(reason)
         );
         match tools.sessions_last_good_ms {
-            Some(at) => eprintln!("  last good read {} ago", age_text(now, at)),
-            None => eprintln!("  no good read since the service started"),
+            Some(at) => errln!("  last good read {} ago", age_text(now, at)),
+            None => errln!("  no good read since the service started"),
         }
     }
     for session in &info.sessions {
         if session.kept {
-            eprintln!("  {}", session_text(session, now, Some(tools)));
+            errln!("  {}", session_text(session, now, Some(tools)));
         } else {
-            eprintln!(
+            errln!(
                 "  {} (seen {} ago)",
                 session_text(session, now, Some(tools)),
                 age_text(now, session.seen_since_ms)

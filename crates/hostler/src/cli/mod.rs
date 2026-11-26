@@ -25,6 +25,7 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 
+use crate::cli::output::errln;
 use crate::client::Replace;
 
 /// Whether ordinary commands replace an older service on a contract
@@ -71,7 +72,8 @@ enum Command {
     Project(project::ProjectArgs),
     /// This project's secrets, and the secrets database's state.
     Secret(secrets::SecretArgs),
-    /// Hold a resource (the screen, a test account) for this workspace until it is released.
+    /// Hold a resource (the screen, a device, a test account) for this workspace until it is
+    /// released.
     Hold(hold::HoldArgs),
     /// Release a hold or another claim by its id.
     Release(hold::ReleaseArgs),
@@ -142,7 +144,7 @@ fn parse_failure(error: clap::Error) -> ExitCode {
         return print_and_code(&error);
     }
     if let Some(command) = sensitive_command(std::env::args_os()) {
-        eprintln!(
+        errln!(
             "[hostler] invalid arguments for `hostler {command}`; values are never passed as \
              arguments — see `hostler {command} --help`"
         );
@@ -151,9 +153,29 @@ fn parse_failure(error: clap::Error) -> ExitCode {
     print_and_code(&error)
 }
 
+/// A clap failure written through the one writer. Renders the error instead of letting clap
+/// write the process's streams itself, so a failed write is closed and reported like every other
+/// CLI write (P6 Task 2, P6-L7). The stream and the exit code stay clap's: help and version go to
+/// stdout with 0, a usage error to stderr with 2.
 fn print_and_code(error: &clap::Error) -> ExitCode {
+    use crate::cli::output::{Stream, err, out, wants_color};
+
     let code = error.exit_code();
-    let _ = error.print();
+    let stream = if error.use_stderr() {
+        Stream::Err
+    } else {
+        Stream::Out
+    };
+    let rendered = error.render();
+    let text = if wants_color(stream) {
+        rendered.ansi().to_string()
+    } else {
+        rendered.to_string()
+    };
+    match stream {
+        Stream::Out => out!("{text}"),
+        Stream::Err => err!("{text}"),
+    }
     ExitCode::from(u8::try_from(code).unwrap_or(2))
 }
 

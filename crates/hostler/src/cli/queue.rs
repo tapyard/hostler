@@ -10,9 +10,10 @@ use serde_json::json;
 
 use super::output::{call, print_error, report};
 use super::wait::duration_text;
+use crate::cli::output::{errln, outln};
 use crate::contract::heavy::{
-    DEFAULT_HISTORY_LIMIT, EntrySource, HeavyEntry, HeavyHistoryItem, HistoryQuery, QueueSnapshot,
-    QueueStopOutcome,
+    DEFAULT_HISTORY_LIMIT, EntrySource, HeavyEntry, HeavyHistoryItem, HeavyState, HistoryQuery,
+    QueueSnapshot, QueueStopOutcome,
 };
 use crate::contract::wire::Request;
 use crate::contract::{ErrorCode, HostlerError};
@@ -125,7 +126,7 @@ pub fn main(args: QueueArgs) -> ExitCode {
     {
         Ok(runtime) => runtime,
         Err(e) => {
-            eprintln!("[hostler] cannot start the async runtime: {e}");
+            errln!("[hostler] cannot start the async runtime: {e}");
             return ExitCode::FAILURE;
         }
     };
@@ -279,7 +280,7 @@ mod stop {
                     if wait > LIMIT_WAIT_MAX_MS {
                         return Err(e);
                     }
-                    eprintln!(
+                    errln!(
                         "[hostler] the service checks the next password in {} s; waiting",
                         wait.div_ceil(1000)
                     );
@@ -319,9 +320,9 @@ mod stop {
     fn print_stopped(o: &QueueStopOutcome) {
         let id = crate::secrets::sanitize_for_terminal(&o.id);
         if o.stopped {
-            println!("Stopped heavy task {id}; its slot is free.");
+            outln!("Stopped heavy task {id}; its slot is free.");
         } else {
-            println!("Heavy task {id} had already ended; nothing was stopped, its slot is free.");
+            outln!("Heavy task {id} had already ended; nothing was stopped, its slot is free.");
         }
     }
 }
@@ -329,7 +330,7 @@ mod stop {
 fn done(result: Result<(), HostlerError>, message: &str) -> ExitCode {
     match result {
         Ok(()) => {
-            println!("{message}");
+            outln!("{message}");
             ExitCode::SUCCESS
         }
         Err(e) => {
@@ -344,9 +345,12 @@ fn since(now_ms: i64, then_ms: i64) -> String {
 }
 
 fn entry_line(e: &HeavyEntry, now_ms: i64, prefix: &str) -> String {
-    let time = match e.granted_at_ms {
-        Some(at) => format!("held {}", since(now_ms, at)),
-        None => format!("waiting {}", since(now_ms, e.enqueued_at_ms)),
+    // A running entry without a grant time (an rn-looky task whose ledger has no usable
+    // `grantedAt`) has an unknown age: it is never computed from another field (P6 F-2).
+    let time = match (e.state, e.granted_at_ms) {
+        (HeavyState::Waiting, _) => format!("waiting {}", since(now_ms, e.enqueued_at_ms)),
+        (_, Some(at)) => format!("held {}", since(now_ms, at)),
+        (_, None) => "held for an unknown time".to_owned(),
     };
     let source = match e.source {
         EntrySource::Hostler => String::new(),
@@ -367,50 +371,64 @@ fn entry_line(e: &HeavyEntry, now_ms: i64, prefix: &str) -> String {
 fn print_snapshot(s: &QueueSnapshot) {
     let now_ms = SystemClock.now_ms();
     let running = s.running.len() + s.foreign_running.len();
-    println!(
+    outln!(
         "Heavy queue: capacity {}, {running} running, {} waiting",
         s.capacity,
         s.waiting.len()
     );
     if running > 0 {
-        println!("Running:");
+        outln!("Running:");
         for e in s.running.iter().chain(&s.foreign_running) {
-            println!("{}", entry_line(e, now_ms, ""));
+            outln!("{}", entry_line(e, now_ms, ""));
         }
     }
     if !s.waiting.is_empty() {
-        println!("Waiting:");
+        outln!("Waiting:");
         for (i, e) in s.waiting.iter().enumerate() {
-            println!("{}", entry_line(e, now_ms, &format!("{}. ", i + 1)));
+            outln!("{}", entry_line(e, now_ms, &format!("{}. ", i + 1)));
         }
     }
 }
 
+// `report` takes a `fn(&T)` for the answer's `T`, here a `Vec`.
+#[allow(clippy::ptr_arg)]
 fn print_history(items: &Vec<HeavyHistoryItem>) {
     if items.is_empty() {
-        println!("No finished heavy tasks.");
+        outln!("No finished heavy tasks.");
         return;
     }
-    let now_ms = SystemClock.now_ms();
-    for i in items {
-        println!("{}", history_line(i, now_ms));
+    for line in history_lines(items, SystemClock.now_ms()) {
+        outln!("{line}");
     }
 }
 
-fn history_line(i: &HeavyHistoryItem, now_ms: i64) -> String {
-    let outcome = serde_json::to_value(i.outcome)
-        .ok()
-        .and_then(|v| v.as_str().map(str::to_owned))
-        .unwrap_or_default();
-    let exit = i.exit_code.map_or_else(|| "-".into(), |c| c.to_string());
-    format!(
-        "{} ago  {outcome:<9}  exit {exit:<3}  {}  {}  ({})  {}",
-        since(now_ms, i.finished_at_ms),
-        crate::secrets::sanitize_for_terminal(&i.kind),
-        crate::secrets::sanitize_for_terminal(&i.command),
-        crate::secrets::sanitize_for_terminal(&i.cwd),
-        crate::secrets::sanitize_for_terminal(&i.id)
-    )
+/// One line per finished task; the age, outcome, exit and kind columns as wide as their content
+/// (P6 F-4: `force_released` and a Windows exit code overflowed fixed widths), then the
+/// command, its directory and the id.
+fn history_lines(items: &[HeavyHistoryItem], now_ms: i64) -> Vec<String> {
+    let rows: Vec<Vec<String>> = items
+        .iter()
+        .map(|i| {
+            let outcome = serde_json::to_value(i.outcome)
+                .ok()
+                .and_then(|v| v.as_str().map(str::to_owned))
+                .unwrap_or_default();
+            let exit = i.exit_code.map_or_else(|| "-".into(), |c| c.to_string());
+            vec![
+                format!("{} ago", since(now_ms, i.finished_at_ms)),
+                outcome,
+                format!("exit {exit}"),
+                crate::secrets::sanitize_for_terminal(&i.kind),
+                format!(
+                    "{}  ({})  {}",
+                    crate::secrets::sanitize_for_terminal(&i.command),
+                    crate::secrets::sanitize_for_terminal(&i.cwd),
+                    crate::secrets::sanitize_for_terminal(&i.id)
+                ),
+            ]
+        })
+        .collect();
+    super::output::columns(&rows)
 }
 
 #[cfg(test)]
@@ -500,6 +518,108 @@ mod tests {
         }
     }
 
+    /// P6 F-2: waiting counts from the queueing, running from the grant; a running entry
+    /// without a grant time has an unknown age, never one computed from `enqueued_at_ms`.
+    #[test]
+    fn queue_lines_say_how_long() {
+        let entry = |state, granted_at_ms, source| HeavyEntry {
+            id: "e1".into(),
+            ticket: 1,
+            kind: "gradle".into(),
+            command: "./gradlew build".into(),
+            cwd: "/work/app".into(),
+            workspace_root: None,
+            holder: holder(),
+            child: None,
+            group: None,
+            state,
+            enqueued_at_ms: 1_000,
+            granted_at_ms,
+            source,
+        };
+        let now = 1_000 + 185_000;
+        assert_eq!(
+            entry_line(
+                &entry(HeavyState::Waiting, None, EntrySource::Hostler),
+                now,
+                "1. "
+            ),
+            "  1. e1  gradle  PID 42  waiting 3 min  ./gradlew build  (/work/app)"
+        );
+        assert_eq!(
+            entry_line(
+                &entry(HeavyState::Running, Some(127_000), EntrySource::Hostler),
+                now,
+                ""
+            ),
+            "  e1  gradle  PID 42  held 59 s  ./gradlew build  (/work/app)"
+        );
+        assert_eq!(
+            entry_line(
+                &entry(HeavyState::Running, None, EntrySource::RnLookyLedger),
+                now,
+                ""
+            ),
+            "  e1  gradle  PID 42  held for an unknown time  ./gradlew build  (/work/app) \
+             [rn-looky ledger]"
+        );
+        assert_eq!(
+            entry_line(
+                &entry(HeavyState::Stopping, None, EntrySource::Hostler),
+                now,
+                ""
+            ),
+            "  e1  gradle  PID 42  held for an unknown time  ./gradlew build  (/work/app)"
+        );
+    }
+
+    /// P6 F-4: `force_released` and a Windows exit code widen their columns.
+    #[test]
+    fn history_columns_size_to_their_content() {
+        let item = |id: &str, kind: &str, command: &str, cwd: &str, ago_ms, exit_code, outcome| {
+            HeavyHistoryItem {
+                id: id.into(),
+                ticket: 1,
+                kind: kind.into(),
+                command: command.into(),
+                cwd: cwd.into(),
+                workspace_root: None,
+                enqueued_at_ms: 0,
+                granted_at_ms: Some(0),
+                finished_at_ms: 1_000_000_i64 - ago_ms,
+                exit_code,
+                outcome,
+            }
+        };
+        let items = [
+            item(
+                "e1",
+                "gradle",
+                "./gradlew build",
+                "/work/app",
+                185_000,
+                None,
+                HeavyOutcome::ForceReleased,
+            ),
+            item(
+                "e2",
+                "other",
+                "make",
+                "/w",
+                5_000,
+                Some(-1_073_741_510),
+                HeavyOutcome::Ok,
+            ),
+        ];
+        assert_eq!(
+            history_lines(&items, 1_000_000),
+            [
+                "3 min ago  force_released  exit -            gradle  ./gradlew build  (/work/app)  e1",
+                "5 s ago    ok              exit -1073741510  other   make  (/w)  e2",
+            ]
+        );
+    }
+
     #[test]
     fn queue_lines_sanitize_another_agents_command_and_cwd() {
         // FR-5: an rn-looky ledger's id is another agent's text too.
@@ -536,7 +656,7 @@ mod tests {
             exit_code: Some(0),
             outcome: HeavyOutcome::Ok,
         };
-        let line = history_line(&item, 2_000);
+        let line = history_lines(std::slice::from_ref(&item), 2_000).remove(0);
         assert!(!line.contains('\u{1b}'), "{line:?}");
         assert!(!line.contains('\u{7}'), "{line:?}");
     }

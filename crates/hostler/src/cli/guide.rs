@@ -5,6 +5,7 @@ use std::process::ExitCode;
 
 use serde_json::json;
 
+use crate::cli::output::{errln, out, out_json, outln};
 use crate::contract::{Envelope, ErrorCode, HostlerError};
 use crate::guide::{self, TopicSummary, TopicText};
 
@@ -24,11 +25,11 @@ pub fn main(topic: Option<String>, json: bool) -> ExitCode {
                 error: None,
             });
         } else {
-            println!("hostler guide — topics:");
+            outln!("hostler guide — topics:");
             for topic in &topics {
-                println!("  {:<8} {}", topic.name, topic.summary);
+                outln!("  {:<8} {}", topic.name, topic.summary);
             }
-            println!("\nRun `hostler guide <topic>` for the full text.");
+            outln!("\nRun `hostler guide <topic>` for the full text.");
         }
         return ExitCode::SUCCESS;
     };
@@ -42,7 +43,7 @@ pub fn main(topic: Option<String>, json: bool) -> ExitCode {
                     error: None,
                 });
             } else {
-                print!("{text}");
+                out!("{text}");
             }
             ExitCode::SUCCESS
         }
@@ -61,9 +62,9 @@ pub fn main(topic: Option<String>, json: bool) -> ExitCode {
                     error: Some(error),
                 });
             } else {
-                eprintln!("[hostler] {}", error.message);
+                errln!("[hostler] {}", error.message);
                 if let Some(recovery) = &error.recovery {
-                    eprintln!("[hostler] To fix: {recovery}");
+                    errln!("[hostler] To fix: {recovery}");
                 }
             }
             ExitCode::FAILURE
@@ -72,8 +73,5 @@ pub fn main(topic: Option<String>, json: bool) -> ExitCode {
 }
 
 fn print_json(envelope: Envelope<impl serde::Serialize>) {
-    println!(
-        "{}",
-        serde_json::to_string(&envelope).expect("a guide envelope always encodes")
-    );
+    out_json(&envelope);
 }

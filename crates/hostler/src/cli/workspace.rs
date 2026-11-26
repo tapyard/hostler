@@ -4,7 +4,7 @@ use std::process::ExitCode;
 
 use clap::{Args, Subcommand};
 
-use crate::cli::output::report;
+use crate::cli::output::{outln, report};
 use crate::cli::secrets::{call, internal};
 use crate::client::Client;
 use crate::contract::HostlerError;
@@ -86,17 +86,17 @@ fn resolve_here() -> Result<WorkspaceInfo, HostlerError> {
 
 fn print_workspace(info: &WorkspaceInfo) {
     for line in describe(info) {
-        println!("{line}");
+        outln!("{line}");
     }
 }
 
 fn print_workspaces(workspaces: &[WorkspaceInfo]) {
     for (index, info) in workspaces.iter().enumerate() {
         if index > 0 {
-            println!();
+            outln!();
         }
         for line in describe(info) {
-            println!("{line}");
+            outln!("{line}");
         }
     }
 }

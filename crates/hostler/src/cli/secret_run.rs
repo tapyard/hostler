@@ -21,6 +21,7 @@ use serde_json::json;
 use zeroize::Zeroizing;
 
 use super::output::print_error;
+use crate::cli::output::errln;
 use crate::client::Client;
 use crate::contract::secrets::{Materialize, MaterializedSecret};
 use crate::contract::wire::Request;
@@ -201,7 +202,7 @@ pub fn specs(
             .collect::<Option<Vec<_>>>()
     };
     let (Some(secrets), Some(files)) = (parse(secrets), parse(files)) else {
-        eprintln!(
+        errln!(
             "[hostler] --secret and --secret-file take NAME or NAME=ENV, where NAME matches \
              ^[A-Z][A-Z0-9_]{{0,63}}$ and ENV is an environment variable name (the argument is \
              not shown: it may be a value)"
@@ -221,7 +222,7 @@ pub async fn setup_in(
     client: &mut Client,
 ) -> Result<Prepared, i32> {
     let injections = injections(secrets, files, current.config.as_ref()).map_err(|m| {
-        eprintln!("[hostler] {m}");
+        errln!("[hostler] {m}");
         EXIT_USAGE
     })?;
     prepare(&injections, current, display, paths, run_id, client)
@@ -546,14 +547,25 @@ fn write_loop(mut sink: impl Write, shared: &Shared) {
     shared.changed.notify_all();
 }
 
-/// The wrapper's own stdout or stderr, written without `std::io::Stdout`'s lock and buffer
-/// (they could hold up the exit) and, on Windows, as raw bytes (`std` refuses non-UTF-8 to a
-/// console).
+/// The wrapper's own stdout or stderr, written without `std::io::Stdout`'s buffer (it could hold
+/// up the exit) and, on Windows, as raw bytes (`std` refuses non-UTF-8 to a console). Each write
+/// takes the stream's lock from `cli/output.rs`, the same one every status line and error takes,
+/// so the child's output and the wrapper's own lines never interleave (P6 Task 2 R4).
 struct StdStream {
     out: OutStream,
     /// Unix: SIGTTOU is blocked in this (the writer's) thread.
     #[cfg_attr(windows, allow(dead_code))]
     ready: bool,
+}
+
+impl StdStream {
+    /// This sink's stream, for the shared write lock.
+    fn stream(&self) -> crate::cli::output::Stream {
+        match self.out {
+            OutStream::Stdout => crate::cli::output::Stream::Out,
+            OutStream::Stderr => crate::cli::output::Stream::Err,
+        }
+    }
 }
 
 #[cfg(unix)]
@@ -577,6 +589,8 @@ impl Write for StdStream {
             OutStream::Stdout => 1,
             OutStream::Stderr => 2,
         };
+        // The wrapper's own lines take the same lock (R4); a failed write still ends the pump.
+        let _lock = crate::cli::output::lock_stream(self.stream());
         // SAFETY: borrowed for one write and never closed (ManuallyDrop): fd 1/2 stay ours.
         let file = std::mem::ManuallyDrop::new(unsafe { std::fs::File::from_raw_fd(fd) });
         (&*file).write(buf)
@@ -604,6 +618,8 @@ impl Write for StdStream {
         if handle.is_null() || handle == INVALID_HANDLE_VALUE {
             return Err(std::io::Error::other("no standard handle"));
         }
+        // The wrapper's own lines take the same lock (R4); a failed write still ends the pump.
+        let _lock = crate::cli::output::lock_stream(self.stream());
         let len = buf.len().min(u32::MAX as usize) as u32;
         let mut written = 0u32;
         // SAFETY: `buf` is readable for `len` bytes and `written` is writable; no overlap.

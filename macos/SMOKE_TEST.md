@@ -118,12 +118,13 @@ Against the scratch service with a throwaway database:
 - [ ] **A secret request.** Steps: in an approved project,
       `hostler secret request API_KEY --reason "smoke test"`. Expected: a card in the popover
       with the name, the declared purpose, the reason in quotes, project, pid and age; typing a
-      value and **Store** answers it (the CLI prints `stored`); **Decline** answers `declined`.
+      value and **Store** answers it (the CLI prints `stored: API_KEY is set; use it with hostler
+      run --secret API_KEY`); **Decline** answers `declined`.
       Closing the popover with something typed in the field clears it.
 - [ ] **An account request.** Steps: `hostler account request qa-user --field session --reason
       "smoke"`. Expected: a card with one secure field per requested field; **Store** runs the
-      person gate (section 4) and stores all fields in one save; the CLI prints the answered
-      request and `stored` fields.
+      person gate (section 4) and stores all fields in one save; the CLI prints `stored: account
+      qa-user is set; use it with hostler run --account qa-user`.
 - [ ] **Nothing typed survives closing.** Steps: type into the unlock form, a request card and
       the gate, then close the popover. Expected: every field is empty when it reopens.
 

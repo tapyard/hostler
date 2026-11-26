@@ -13,8 +13,10 @@ hostler run --heavy=deps -- yarn install
 hostler run --heavy=ios-build --max-wait 90 -- bundle exec pod install
 ```
 
-Do not wrap quick commands (tests, linters, a single file build). The point is scarce CPU, not
-politeness.
+Outside a build tool, do not wrap quick commands (tests, linters, a single file build). The point
+is scarce CPU, not politeness. A build tool is the exception: **every** `./gradlew` run is
+wrapped, tests and lint included, because they all share the Gradle daemon and its caches (see
+"Gradle and other build daemons" below).
 
 ## What the wrapper guarantees
 
@@ -36,10 +38,38 @@ the slot stays taken while the command's process group still has a live process;
 `hostler queue release --id <id> --force` (operator's permission) frees it. An agent uses --force
 only with the operator's explicit permission.
 
+## Gradle and other build daemons
+
+Wrap every `./gradlew` run, tests and lint included: they share the daemon and its caches with
+the builds, so an unqueued test run beside another agent's build is two Gradle runs at once.
+
+```sh
+hostler run --heavy=gradle -- ./gradlew :app:assembleDebug
+hostler run --heavy=gradle -- ./gradlew :app:testDebugUnitTest
+hostler run --heavy=gradle --device <alias> -- ./gradlew installDebug
+```
+
+The slot is the client's. The build itself runs in the long-lived Gradle daemon, which outlives
+the slot and is expected to: the queue is free as soon as the client exits, and the daemon stays
+for later builds. Never stop the daemons (`./gradlew --stop`) to "free" the queue; they never
+held it. There is no Gradle init-script hook either: inside the daemon no process lives only as
+long as the build, so a hook could only guess when to give the slot back, and it would queue the
+person's IDE builds too.
+
+Ctrl+C cancels the build inside the daemon: the slot is free at once, and the daemon survives for
+the next build. A person's `hostler queue stop <id> --force --confirmation <id>` ends a running
+build the same way: history records the outcome `stopped`, the slot is free, and the daemon
+survives. An agent uses --force only with the operator's explicit permission.
+
+Builds from two checkouts queue like any other pair: the second prints its position (`you are 1 of
+1. Running: ./gradlew …`), then `Slot granted after 5 s` when it starts.
+
 ## Waiting
 
 - `--max-wait MIN` — minutes to wait; fractions are fine (`1.5`), `0` means no limit. Without the
-  flag, `$HOSTLER_HEAVY_MAX_WAIT` is used, then **60** minutes.
+  flag, `$HOSTLER_HEAVY_MAX_WAIT` is used, then **60** minutes. That holds with `--screen`,
+  `--account` or `--device` too: one deadline covers the claims and the slot, and another agent's
+  build can hold the slot for 20 minutes. Only a run without `--heavy` waits 5 minutes by default.
 - `--no-wait` — do not wait: exit **75** immediately when no slot is free.
 
 Waiting status and the final exit code are the contract:
@@ -85,6 +115,7 @@ hostler queue history             # finished tasks, newest first
 hostler queue history --since 1d --limit 50
 hostler queue history --json
 hostler queue withdraw --id <id>  # remove your request if it has not started
+hostler queue stop <id> --force --confirmation <id>  # a person: stop a running task
 hostler queue capacity set 2      # 1–16, default 1; persistent
 ```
 

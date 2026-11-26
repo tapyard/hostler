@@ -4,8 +4,10 @@
 //! `service.status`; never a start), connects with `hello` only when the contracts match, and
 //! reads the project from the checkout. Checks that need what an earlier one could not get are
 //! `skipped` with the reason. The pass is bounded: every service call shares one 20 s deadline.
-//! Reads only: no `workspace.resolve` or `project.resolve` (doctor never registers a checkout),
-//! and no env file (R1-4).
+//! Reads only: no `workspace.resolve` or `project.resolve` (doctor never registers a checkout).
+//! No env file is read through `files` (R1-4); `project.env_files` (P6) takes the **names** of
+//! the value files through init's detection (its no-follow reader and `dotenv::scan_names`,
+//! which never reads right of a `=`), and reports paths and counts only.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -19,6 +21,7 @@ use crate::contract::claims::{ClaimKind, ClaimsSnapshot, HoldBinding, WorkspaceI
 use crate::contract::devices::{AdbState, DevicesSnapshot, ToolStatus};
 use crate::contract::doctor::{Check, CheckStatus, Fix, Who};
 use crate::contract::heavy::ServiceStatus;
+use crate::contract::init::MainCheckout;
 use crate::contract::secrets::{LockState, ProjectInfo, ProjectRef, SecretList, SecretState};
 use crate::contract::wire::Request;
 use crate::contract::{CONTRACT_VERSION, ErrorCode, HostlerError};
@@ -345,7 +348,11 @@ pub(crate) async fn gather(env: &DoctorEnv, cwd: &Path, deadline: Instant) -> Ve
         secrets_database(&mut ctx).await,
     ];
     out.extend(project_config(&ctx));
-    out.push(project_approved(&mut ctx).await);
+    // `project.env_files` reads the project's approval and the lock, so it runs after
+    // `project.approved` but is reported right after `project.config`.
+    let approved = project_approved(&mut ctx).await;
+    out.extend(project_env_files(&mut ctx).await);
+    out.push(approved);
     out.push(project_docs(&ctx));
     out.push(project_device_rules(&ctx));
     out.extend(secrets_required(&mut ctx).await);
@@ -973,6 +980,181 @@ fn project_config(ctx: &Ctx) -> Vec<Found> {
     }
 }
 
+/// One value file `project.env_files` looked at.
+struct ValueFile {
+    /// The check id's suffix: the path relative to its checkout, under `main-checkout/` for the
+    /// main checkout's.
+    label: String,
+    /// As the message shows it: relative in this checkout, absolute in the main checkout.
+    shown: String,
+    /// The absolute path, for the fix command.
+    path: PathBuf,
+    declared: Vec<String>,
+    unparseable: bool,
+}
+
+/// `project.env_files` (P6, spec §10.4): a plain value file of this checkout, or of its main
+/// checkout seen from a worktree, that holds names this project declares is a warning, and so is
+/// one with lines hostler cannot read. The fix is the person's and `--fix` never runs it.
+async fn project_env_files(ctx: &mut Ctx<'_>) -> Vec<Found> {
+    const ID: &str = "project.env_files";
+    let Some(project) = &ctx.project else {
+        return vec![Found::skipped(ID, NOT_IN_CHECKOUT)];
+    };
+    let Some(config) = project.valid() else {
+        return vec![Found::skipped(
+            ID,
+            "hostler.toml is missing or invalid (see project.config)",
+        )];
+    };
+    let declared = config.declared();
+    let project_ref = project.project.clone();
+    let root = project.root().to_path_buf();
+    // This checkout's value files, then the main checkout's: init's detection, names only. The
+    // main checkout's come only when it was proven from both sides and still was after the
+    // reads (fix rounds 1 and 2: T1-1, R1, R2).
+    let (main_state, main_files) = crate::init::detect::main_value_files(&project.checkout);
+    let main_root = match &main_state {
+        MainCheckout::Found { root } => Some(PathBuf::from(root)),
+        _ => None,
+    };
+    let mut found: Vec<(PathBuf, bool, crate::contract::init::EnvFile)> =
+        crate::init::detect::checkout_value_files(&root)
+            .into_iter()
+            .map(|file| (root.clone(), false, file))
+            .collect();
+    if let Some(main_root) = &main_root {
+        found.extend(
+            main_files
+                .into_iter()
+                .map(|file| (main_root.clone(), true, file)),
+        );
+    }
+    let main_details = serde_json::to_value(&main_state).unwrap_or(Value::Null);
+    let mut files = Vec::new();
+    for (dir, main, file) in found {
+        let path = dir.join(&file.path);
+        let names: Vec<String> = file
+            .names
+            .into_iter()
+            .filter(|name| declared.iter().any(|d| d.name == *name))
+            .collect();
+        if names.is_empty() && !file.unparseable {
+            continue;
+        }
+        let rel = file.path;
+        files.push(ValueFile {
+            label: if main {
+                format!("main-checkout/{rel}")
+            } else {
+                rel.clone()
+            },
+            shown: if main { display_path(&path) } else { rel },
+            path,
+            declared: names,
+            unparseable: file.unparseable,
+        });
+    }
+    if files.is_empty() {
+        return vec![
+            Found::ok(ID, "no plain value file holds this project's secrets")
+                .details(json!({ "main_checkout": main_details })),
+        ];
+    }
+    // Which declared names hostler already stores, when the service can say.
+    let stored: Option<Vec<String>> =
+        if files.iter().any(|f| !f.declared.is_empty()) && vault_gate(ctx).is_none() {
+            ctx.call::<SecretList>(Request::SecretList {
+                project: project_ref,
+                declared,
+            })
+            .await
+            .ok()
+            .map(|list| {
+                list.secrets
+                    .into_iter()
+                    .filter(|info| info.state == SecretState::Set)
+                    .map(|info| info.name)
+                    .collect()
+            })
+        } else {
+            None
+        };
+    files
+        .into_iter()
+        .map(|file| {
+            let id = format!("{ID}.{}", file.label);
+            let details = json!({
+                "path": display_path(&file.path),
+                "names": file.declared,
+                "unparseable": file.unparseable,
+            });
+            if file.declared.is_empty() {
+                return Found::new(
+                    id,
+                    CheckStatus::Warn,
+                    format!(
+                        "{} has lines hostler cannot read; it may hold secrets",
+                        file.shown
+                    ),
+                )
+                .details(details)
+                .fix(person(
+                    None,
+                    "fix or remove those lines by hand (hostler secret import names the lines it \
+                     cannot read)",
+                ));
+            }
+            let count = file.declared.len();
+            let all_stored = stored
+                .as_ref()
+                .is_some_and(|stored| file.declared.iter().all(|name| stored.contains(name)));
+            let unreadable = if file.unparseable {
+                "; some of its lines cannot be read"
+            } else {
+                ""
+            };
+            if all_stored {
+                Found::new(
+                    id,
+                    CheckStatus::Warn,
+                    format!(
+                        "{} holds {count} of this project's secrets in plain text; their values \
+                         are already stored in hostler{unreadable}",
+                        file.shown
+                    ),
+                )
+                .details(details)
+                .fix(person(
+                    None,
+                    format!("delete {} (its values are stored in hostler)", file.shown),
+                ))
+            } else {
+                let command = format!(
+                    "hostler secret import {} --delete",
+                    crate::init::shell_quote(
+                        &display_path(&file.path),
+                        crate::init::Shell::current()
+                    )
+                );
+                Found::new(
+                    id,
+                    CheckStatus::Warn,
+                    format!(
+                        "{} holds {count} of this project's secrets in plain text{unreadable}",
+                        file.shown
+                    ),
+                )
+                .details(details)
+                .fix(person(
+                    Some(&command),
+                    "a person imports it into hostler and deletes it (doctor --fix never does)",
+                ))
+            }
+        })
+        .collect()
+}
+
 async fn project_approved(ctx: &mut Ctx<'_>) -> Found {
     const ID: &str = "project.approved";
     let Some(common_dir) = ctx.project.as_ref().map(|p| p.checkout.common_dir.clone()) else {
@@ -993,6 +1175,19 @@ async fn project_approved(ctx: &mut Ctx<'_>) -> Found {
             format!("this project ({}) is approved for secrets", info.name),
         )
         .details(json!({ "project": info.name })),
+        // Nothing to approve: a project that declares no secret and no account never asks the
+        // secrets database for one (P6 pilot F-6). The lookup above still feeds later checks.
+        _ if ctx
+            .project
+            .as_ref()
+            .and_then(ProjectFacts::valid)
+            .is_some_and(|config| config.secrets.is_empty() && config.accounts.is_empty()) =>
+        {
+            Found::skipped(
+                ID,
+                "no secrets or accounts are declared in hostler.toml, so no approval is needed",
+            )
+        }
         _ => Found::new(
             ID,
             CheckStatus::Problem,
@@ -1603,7 +1798,8 @@ async fn workspace_checks(ctx: &mut Ctx<'_>) -> Vec<Found> {
         None => Found::new(
             REGISTERED,
             CheckStatus::Warn,
-            "this checkout is not registered yet (it is registered on its first claim)",
+            "this checkout is not registered yet (it is registered on its first heavy run, claim or \
+             hold, or by hostler workspace)",
         ),
     };
     let claims = match ctx.call::<ClaimsSnapshot>(Request::ClaimsSnapshot).await {

@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde_json::json;
 
+use crate::cli::output::errln;
 use crate::contract::secrets::ProjectRef;
 use crate::contract::{ErrorCode, HostlerError};
 
@@ -182,7 +183,7 @@ pub fn current(cwd: &Path) -> Result<Current, HostlerError> {
 fn warn_reserved(config: Option<&config::ProjectConfig>) {
     static WARNED: AtomicBool = AtomicBool::new(false);
     if let Some(note) = reserve_note(config, &WARNED) {
-        eprintln!("{note}");
+        errln!("{note}");
     }
 }
 

@@ -6,6 +6,7 @@ use std::process::ExitCode;
 
 use clap::Subcommand;
 
+use crate::cli::output::{errln, out_json, outln};
 use crate::client::{Client, Replace, is_sandbox_denied, socket_display};
 use crate::contract::heavy::{HeavyEntry, ServiceStatus};
 use crate::contract::secrets::{LockState, SecretsStatus};
@@ -118,7 +119,7 @@ pub fn main(command: ServiceCommand) -> ExitCode {
         match command {
             ServiceCommand::Run { managed } => match service::run_service(paths, managed).await {
                 Ok(service::RunEnd::Registered) => {
-                    eprintln!(
+                    errln!(
                         "[hostler] Not serving: an OS registration exists for this home; use \
                          `hostler service start`. If that registration is from an older hostler \
                          (no --managed), refresh it with `hostler service install`."
@@ -127,7 +128,7 @@ pub fn main(command: ServiceCommand) -> ExitCode {
                 }
                 Ok(_) => ExitCode::SUCCESS,
                 Err(e) => {
-                    eprintln!("[hostler] the service failed: {e:#}");
+                    errln!("[hostler] the service failed: {e:#}");
                     ExitCode::FAILURE
                 }
             },
@@ -168,10 +169,7 @@ fn print_envelope(result: &Result<ServiceStatus, HostlerError>) {
             error: Some(e.clone()),
         },
     };
-    println!(
-        "{}",
-        serde_json::to_string(&envelope).expect("an envelope always encodes")
-    );
+    out_json(&envelope);
 }
 
 /// A failure before any service is contacted (state directory, runtime).
@@ -232,19 +230,19 @@ fn shell_quote(s: &str) -> String {
 /// service may well run outside this sandbox.
 fn print_sandbox_denied(e: &HostlerError) {
     let fallback = lifecycle::sandbox_recovery(None);
-    println!(
+    outln!(
         "hostler cannot reach its service from here: {}",
         e.recovery.as_deref().unwrap_or(&fallback)
     );
     if let Some(socket) = e.details["socket"].as_str() {
-        println!("  socket: {socket}");
+        outln!("  socket: {socket}");
     }
 }
 
 fn print_error(e: &HostlerError) {
-    eprintln!("[hostler] {}", e.message);
+    errln!("[hostler] {}", e.message);
     if let Some(recovery) = &e.recovery {
-        eprintln!("[hostler] To fix: {recovery}");
+        errln!("[hostler] To fix: {recovery}");
     }
 }
 
@@ -289,9 +287,9 @@ async fn start(paths: &Paths, replace: Replace) -> ExitCode {
     };
     match query_status(&mut client).await {
         Ok(s) => {
-            println!("hostler service is running (pid {})", s.pid);
+            outln!("hostler service is running (pid {})", s.pid);
             if let Some(note) = older_service_note(&s) {
-                eprintln!("{note}");
+                errln!("{note}");
             }
             ExitCode::SUCCESS
         }
@@ -314,7 +312,7 @@ async fn warn_if_secrets_locked(paths: &Paths) {
         return;
     };
     if status.state == LockState::Locked {
-        eprintln!(
+        errln!(
             "[hostler] The secrets database is locked again after the restart; a person runs \
              `hostler unlock`."
         );
@@ -333,7 +331,7 @@ async fn warn_if_unlocked(paths: &Paths) {
     } = lifecycle::probe(paths).await
         && secrets_unlocked != Some(false)
     {
-        eprintln!("[hostler] {LOCK_WARNING}");
+        errln!("[hostler] {LOCK_WARNING}");
     }
 }
 
@@ -342,15 +340,15 @@ async fn stop(paths: &Paths, force: bool, verb: &str) -> Result<(), ExitCode> {
     warn_if_unlocked(paths).await;
     let rule = StopRule::Explicit { force };
     match service::stop_service(paths, rule, RegistrationState::Unknown).await {
-        Ok(false) => println!("hostler service is not running"),
-        Ok(true) => println!("hostler service stopped"),
+        Ok(false) => outln!("hostler service is not running"),
+        Ok(true) => outln!("hostler service stopped"),
         Err(StopRefused::Busy(e)) => {
             print_busy(&e, verb);
             return Err(ExitCode::FAILURE);
         }
         Err(StopRefused::NotStopped(reason)) => {
-            eprintln!("[hostler] {}", reason.message());
-            eprintln!("[hostler] To fix: {}", reason.recovery(None));
+            errln!("[hostler] {}", reason.message());
+            errln!("[hostler] To fix: {}", reason.recovery(None));
             return Err(ExitCode::FAILURE);
         }
         Err(StopRefused::Failed(e)) => {
@@ -364,7 +362,7 @@ async fn stop(paths: &Paths, force: bool, verb: &str) -> Result<(), ExitCode> {
 fn report_change(result: Result<(), ChangeRefused>, done: &str, verb: &str) -> ExitCode {
     match result {
         Ok(()) => {
-            println!("{done}");
+            outln!("{done}");
             ExitCode::SUCCESS
         }
         Err(ChangeRefused::Busy(e)) => {
@@ -372,7 +370,7 @@ fn report_change(result: Result<(), ChangeRefused>, done: &str, verb: &str) -> E
             ExitCode::FAILURE
         }
         Err(e) => {
-            eprintln!("[hostler] {e}");
+            errln!("[hostler] {e}");
             ExitCode::FAILURE
         }
     }
@@ -382,7 +380,7 @@ async fn install(paths: &Paths, force: bool) -> ExitCode {
     let exe = match std::env::current_exe() {
         Ok(exe) => exe,
         Err(e) => {
-            eprintln!("[hostler] cannot find the hostler executable: {e}");
+            errln!("[hostler] cannot find the hostler executable: {e}");
             return ExitCode::FAILURE;
         }
     };
@@ -416,7 +414,7 @@ async fn uninstall(paths: &Paths, force: bool) -> ExitCode {
 
 fn print_busy(e: &HostlerError, verb: &str) {
     for line in busy_lines(e, verb) {
-        eprintln!("{line}");
+        errln!("{line}");
     }
 }
 
@@ -486,7 +484,7 @@ async fn status(paths: &Paths, json: bool) -> ExitCode {
     };
     let (envelope, code) = compose_status(result, registration);
     if json {
-        println!("{}", status_json(&envelope, &notes));
+        outln!("{}", status_json(&envelope, &notes));
         return ExitCode::from(code);
     }
     let socket = socket_display(&paths.socket);
@@ -496,25 +494,27 @@ async fn status(paths: &Paths, json: bool) -> ExitCode {
     }
     match &envelope.data {
         Some(s) => {
-            println!("hostler service: running");
-            println!("  pid: {}", s.pid);
-            println!(
+            outln!("hostler service: running");
+            outln!("  pid: {}", s.pid);
+            outln!(
                 "  service: hostler {} (contract {})",
-                s.service_version, s.contract_version
+                s.service_version,
+                s.contract_version
             );
-            println!(
+            outln!(
                 "  this client: hostler {} (contract {CONTRACT_VERSION})",
                 env!("CARGO_PKG_VERSION")
             );
-            println!("  socket: {socket}");
-            println!(
+            outln!("  socket: {socket}");
+            outln!(
                 "  heavy queue: {} running, {} waiting",
-                s.running_heavy, s.waiting_heavy
+                s.running_heavy,
+                s.waiting_heavy
             );
         }
         None if code == NOT_RUNNING || registration == RegistrationState::Outdated => {
-            println!("hostler service: not running");
-            println!("  socket: {socket}");
+            outln!("hostler service: not running");
+            outln!("  socket: {socket}");
         }
         None => {}
     }
@@ -528,7 +528,7 @@ async fn status(paths: &Paths, json: bool) -> ExitCode {
         .iter()
         .filter_map(|n| crate::service::manager::note_text(n))
     {
-        println!("  {text}");
+        outln!("  {text}");
     }
     ExitCode::from(code)
 }

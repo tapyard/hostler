@@ -729,10 +729,24 @@ fn package_bin(pkg: &Path) -> Option<PathBuf> {
     is_file(&script).then_some(script)
 }
 
+/// A directory fnm made for one shell session (`…/fnm_multishells/<id>/bin`). It goes away with
+/// that shell, so nothing found there is recorded; the search falls through to fnm's default
+/// alias in `node_manager_places`.
+fn is_per_shell_fnm(dir: &Path) -> bool {
+    dir.components().any(|component| {
+        let name = component.as_os_str().to_string_lossy();
+        if cfg!(windows) {
+            name.eq_ignore_ascii_case("fnm_multishells")
+        } else {
+            name == "fnm_multishells"
+        }
+    })
+}
+
 /// `devices tools --detect`, run in the person's shell: the agent-device launcher, its script and
-/// Node from `path_var`, never adb. Relative entries and `node_modules/.bin` entries are skipped,
-/// so a project-local copy is never picked up. The caller fills `android_env` and drops entries
-/// inside registered workspaces.
+/// Node from `path_var`, never adb. Relative entries, `node_modules/.bin` entries and fnm's
+/// per-shell directories are skipped, so a project-local or session-local copy is never picked
+/// up. The caller fills `android_env` and drops entries inside registered workspaces.
 pub fn detect_from_path(path_var: &OsStr) -> ToolPathsSet {
     let launcher_names: &[&str] = if cfg!(windows) {
         &["agent-device.cmd", "agent-device.exe"]
@@ -741,7 +755,10 @@ pub fn detect_from_path(path_var: &OsStr) -> ToolPathsSet {
     };
     let mut set = ToolPathsSet::default();
     for dir in std::env::split_paths(path_var) {
-        if !dir.is_absolute() || dir.ends_with(Path::new("node_modules").join(".bin")) {
+        if !dir.is_absolute()
+            || dir.ends_with(Path::new("node_modules").join(".bin"))
+            || is_per_shell_fnm(&dir)
+        {
             continue;
         }
         if set.agent_device.is_none()
@@ -2230,5 +2247,43 @@ mod tests {
             Some(global.join(exe("node")).to_string_lossy().into_owned())
         );
         assert_eq!(set.adb, None);
+    }
+
+    /// fnm puts the Node of one shell session under `fnm_multishells/<id>/bin`; that directory
+    /// vanishes with the shell, so `--detect` records fnm's default alias instead (P6-L5).
+    #[test]
+    fn detect_skips_the_fnm_multishell_node_and_uses_the_default_alias() {
+        let t = tempfile::tempdir().unwrap();
+        let shell = t.path().join("state/fnm_multishells/12345/bin");
+        touch(&shell.join(exe("node")));
+        touch(&shell.join(exe("agent-device")));
+        let path = std::env::join_paths([shell]).unwrap();
+        let set = detect_from_path(&path);
+        assert_eq!(set.node, None, "a per-shell fnm node was recorded");
+        assert_eq!(
+            set.agent_device, None,
+            "a per-shell fnm launcher was recorded"
+        );
+
+        // The service then searches the manager places, where fnm's default alias lives.
+        #[cfg(unix)]
+        {
+            let home = t.path().join("home");
+            let alias = home.join(".local/share/fnm/aliases/default/bin");
+            touch(&alias.join(exe("node")));
+            let (_, script) = npm_global(&home.join(".local"));
+            let settings = ToolSettings {
+                agent_device_path: set.agent_device.map(PathBuf::from),
+                agent_device_script: set.detected_script.map(PathBuf::from),
+                node_path: set.node.map(PathBuf::from),
+                ..Default::default()
+            };
+            let no_var = |_: &str| -> Option<PathBuf> { None };
+            let mut problems = Vec::new();
+            let found = find_agent_device(&settings, &no_var, &home, &mut problems).unwrap();
+            assert_eq!(found.node, alias.join(exe("node")));
+            assert_eq!(found.script, script);
+            assert!(problems.is_empty(), "{problems:?}");
+        }
     }
 }

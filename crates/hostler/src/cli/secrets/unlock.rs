@@ -6,7 +6,7 @@ use std::process::ExitCode;
 
 use clap::Args;
 
-use crate::cli::output::report;
+use crate::cli::output::{errln, outln, report};
 use crate::cli::secrets::{PERSON_ONLY, call, internal, report_error, values_are_arguments};
 use crate::cli::tty::Tty;
 use crate::contract::ErrorCode;
@@ -64,14 +64,14 @@ fn run(args: UnlockArgs) -> Result<ExitCode, HostlerError> {
     let database = sanitize_for_terminal(&status.database);
     match status.state {
         LockState::Unlocked => {
-            println!("already unlocked");
+            outln!("already unlocked");
             return Ok(ExitCode::SUCCESS);
         }
         LockState::Missing => {
             if !tty.confirm(&format!(
                 "No secrets database at {database}. Create a new one? [y/N]"
             ))? {
-                eprintln!("[hostler] no secrets database was created");
+                errln!("[hostler] no secrets database was created");
                 return Ok(ExitCode::FAILURE);
             }
             let password = new_password(&mut tty)?;
@@ -110,9 +110,9 @@ fn run(args: UnlockArgs) -> Result<ExitCode, HostlerError> {
         }
     }
 
-    println!("Unlocked. It stays unlocked until `hostler lock` or the service stops.");
+    outln!("Unlocked. It stays unlocked until `hostler lock` or the service stops.");
     if let Some(warning) = unregistered_service_warning() {
-        eprintln!("{warning}");
+        errln!("{warning}");
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -134,7 +134,7 @@ fn unlock_waiting(request: impl Fn() -> Request) -> Result<(), HostlerError> {
                 if wait > LIMIT_WAIT_MAX_MS {
                     return Err(e);
                 }
-                eprintln!(
+                errln!(
                     "[hostler] the service checks the next password in {} s; waiting",
                     wait.div_ceil(1000)
                 );
@@ -181,7 +181,7 @@ fn new_password(tty: &mut Tty) -> Result<SecretValue, HostlerError> {
             return Ok(first);
         }
         if attempt < 2 {
-            eprintln!("[hostler] the passwords do not match; try again");
+            errln!("[hostler] the passwords do not match; try again");
         }
     }
     Err(errors::bad_request("the passwords did not match".into()))
@@ -189,6 +189,6 @@ fn new_password(tty: &mut Tty) -> Result<SecretValue, HostlerError> {
 
 pub fn main_lock(json: bool) -> ExitCode {
     report(call::<SecretsStatus>(Request::SecretsLock), json, |_| {
-        println!("locked")
+        outln!("locked")
     })
 }

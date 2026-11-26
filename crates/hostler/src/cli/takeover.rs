@@ -9,6 +9,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use crate::cli::output::errln;
 use crate::client::Client;
 use crate::contract::claims::{
     ClaimOutcome, ClaimRequest, ResourceId, SeizeBegin, SeizeCommit, SeizeOutcome, SeizePlan,
@@ -266,7 +267,7 @@ pub async fn take_over_until(
             .await);
         };
         // T7-8: every wait says what it waits for.
-        eprintln!("{}", stopping_line(k, n, &name));
+        errln!("{}", stopping_line(k, n, &name));
         // A thread of its own: an interrupted stop is left to finish while this returns, and the
         // client's reader keeps draining the socket meanwhile.
         let (done, result) = tokio::sync::oneshot::channel();
@@ -321,7 +322,7 @@ pub async fn take_over_until(
     };
     let committed: SeizeOutcome =
         serde_json::from_value(answer).map_err(|e| unreadable("claims.seize_commit", e))?;
-    eprintln!(
+    errln!(
         "{}",
         took_line(&display, &holder, stopped, committed.attested)
     );
@@ -429,7 +430,7 @@ async fn interrupted_after(
     abort(client, plan).await;
     let n = plan.stops.len();
     let begun = signalled.map(begun_clause).unwrap_or_default();
-    eprintln!(
+    errln!(
         "[hostler] Interrupted: {k} of {n} processes were stopped{begun}; {display} stays with \
          its holder."
     );
@@ -470,7 +471,7 @@ fn took_line(display: &str, holder: &str, n: usize, attested: bool) -> String {
 /// A refusal after `k` of `n` targets were stopped: says so (R2-11, L29), also in `details`.
 fn stopped_before(mut e: HostlerError, k: usize, n: usize, display: &str) -> HostlerError {
     if k > 0 {
-        eprintln!(
+        errln!(
             "[hostler] {k} of {n} processes were stopped, but the takeover was refused; \
              {display} stays with its holder."
         );
@@ -495,7 +496,7 @@ async fn refuse(
 ) -> HostlerError {
     abort(client, plan).await;
     if let Some(line) = partial_line(k, plan.stops.len(), name, display) {
-        eprintln!("{line}");
+        errln!("{line}");
     }
     let mut error = errors::seizure_failed(display, &e.reason(name));
     error.details["stopped"] = k.into();

@@ -1,6 +1,15 @@
 //! Toolchain, app-id, env-file-name and agent-docs detection over a bounded walk (plan P4
 //! Task 3). Pure: it reads files and never writes; it never runs a project's build tools; env
-//! files contribute names only, and only when the whole file parses.
+//! files contribute names only, through `dotenv::scan_names`, which never reads right of a `=`
+//! (plan P6 Task 1).
+//!
+//! Env files (P6, spec §10.2 step 4):
+//! - **value files**: the root's `.env`, `.env.local` and `.env.*.local`, and `.env.local` one
+//!   level down; from a linked worktree, the same files in the project's main checkout
+//!   (`main_checkout: true`), read only when the common dir is that checkout's own `.git`;
+//! - **templates**: `.env.example`, `.env.local.example`, `local-env.example`, `app.env.sample`
+//!   and the like ([`is_template_name`]) at depth 1–3, at most [`MAX_TEMPLATES`]; a template's
+//!   comment line directly above a name is that name's proposed purpose ([`template_purposes`]).
 //!
 //! Read safety (fix rounds 1 and 2):
 //! - a symlinked root is not walked at all: `detect` answers nothing detected;
@@ -27,10 +36,15 @@ use std::fs;
 use std::io::Read;
 use std::path::Path;
 
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
 use crate::contract::devices::Platform;
 use crate::contract::init::{
-    AgentDoc, AgentDocKind, Detected, DetectedApp, EnvFile, Toolchain, ToolchainKind,
+    AgentDoc, AgentDocKind, Detected, DetectedApp, EnvFile, EnvFileKind, MainCheckout, MainRefusal,
+    Toolchain, ToolchainKind,
 };
+use crate::project::Checkout;
 use crate::secrets::dotenv;
 
 /// How far below the root the walk looks: an entry's depth is its number of path components, so
@@ -43,8 +57,8 @@ const MAX_ENTRIES: usize = 5_000;
 const RAW_ENTRIES: usize = 20 * MAX_ENTRIES;
 /// No file is read past this.
 const MAX_READ: u64 = 2 * 1024 * 1024;
-/// An env file past this gives no names at all.
-const MAX_ENV: u64 = 256 * 1024;
+/// At most this many env templates are read, the first ones in the walk's order.
+pub const MAX_TEMPLATES: usize = 20;
 
 /// Directories the walk never enters, at any depth. Dot-directories are skipped too, except
 /// `.github`.
@@ -85,12 +99,297 @@ pub fn detect(root: &Path) -> Detected {
         return Detected::default();
     }
     let tree = Tree::walk(root);
+    let mut env_files = value_files(root, &tree, false);
+    let (templates, more_templates) = templates(root, &tree);
+    env_files.extend(templates);
     Detected {
         toolchains: toolchains(root, &tree),
         apps: apps(root, &tree),
-        env_files: env_files(root, &tree),
+        env_files,
+        more_templates,
+        main_checkout: MainCheckout::NotAWorktree,
         agent_docs: agent_docs(root),
     }
+}
+
+/// [`detect`] for a checkout, plus, from a linked worktree whose main checkout is proven
+/// ([`main_checkout_of`]), that checkout's value files (`main_checkout: true`). `main_checkout`
+/// says what was found, or why nothing outside this checkout was read.
+pub fn detect_checkout(checkout: &Checkout) -> Detected {
+    detect_checkout_with(checkout, |_| {})
+}
+
+/// [`detect_checkout`] with a hook run between the proof and the walk of the main checkout: a
+/// test seam (fix round 2, R2), like `init::run_with`; no command uses it.
+#[doc(hidden)]
+pub fn detect_checkout_with(checkout: &Checkout, between: impl FnOnce(&Path)) -> Detected {
+    let mut detected = detect(&checkout.workspace_root);
+    let (state, files) = main_value_files_with(checkout, between);
+    detected.main_checkout = state;
+    detected.env_files.extend(files);
+    detected
+}
+
+/// Whether the checkout at `root` is React Native, exactly as [`detect`] decides its
+/// `ToolchainKind::ReactNative`: the same walk and the same `package.json` reads, and nothing
+/// else (doctor's view of the hostler block, `init::docs::Facts::read`).
+pub(crate) fn is_react_native(root: &Path) -> bool {
+    let Ok(metadata) = fs::symlink_metadata(root) else {
+        return false;
+    };
+    metadata.is_dir() && react_native_evidence(root, &Tree::walk(root)).is_some()
+}
+
+/// This checkout's value files, names only (doctor's `project.env_files`).
+pub(crate) fn checkout_value_files(root: &Path) -> Vec<EnvFile> {
+    let Ok(metadata) = fs::symlink_metadata(root) else {
+        return Vec::new();
+    };
+    if !metadata.is_dir() {
+        return Vec::new();
+    }
+    value_files(root, &Tree::walk(root), false)
+}
+
+/// The main checkout's value files (`main_checkout: true`, paths relative to the main root) and
+/// what was found; empty unless the main checkout was proven and still is after the reads.
+pub(crate) fn main_value_files(checkout: &Checkout) -> (MainCheckout, Vec<EnvFile>) {
+    main_value_files_with(checkout, |_| {})
+}
+
+fn main_value_files_with(
+    checkout: &Checkout,
+    between: impl FnOnce(&Path),
+) -> (MainCheckout, Vec<EnvFile>) {
+    match main_checkout_of(checkout) {
+        Ok(None) => (MainCheckout::NotAWorktree, Vec::new()),
+        Err(reason) => (MainCheckout::Refused { reason }, Vec::new()),
+        Ok(Some(proof)) => {
+            between(&proof.root);
+            let tree = Tree::walk(&proof.root);
+            let files = value_files(&proof.root, &tree, true);
+            // R2: the reads count only if the main checkout is still the one proven.
+            if proof.holds() {
+                let root = crate::project::display_path(&proof.root);
+                (MainCheckout::Found { root }, files)
+            } else {
+                drop(files);
+                (
+                    MainCheckout::Refused {
+                        reason: MainRefusal::Changed,
+                    },
+                    Vec::new(),
+                )
+            }
+        }
+    }
+}
+
+/// A main checkout proven by [`main_checkout_of`], with the identities of its root and its
+/// `.git` taken at the proof, so the reads after it can be checked against a swap (R2).
+pub struct MainProof {
+    /// Canonical.
+    pub root: PathBuf,
+    root_id: String,
+    git_id: String,
+}
+
+impl MainProof {
+    /// The root and its `.git` are still real directories with the identities they had at the
+    /// proof. Residual (P6-L10): a same-user process can swap and swap back between two checks;
+    /// there is no handle-relative walk.
+    pub fn holds(&self) -> bool {
+        let git = self.root.join(".git");
+        real_dir(&self.root) == Some(true)
+            && real_dir(&git) == Some(true)
+            && crate::workspace::dir_identity(&self.root).as_ref() == Some(&self.root_id)
+            && crate::workspace::dir_identity(&git).as_ref() == Some(&self.git_id)
+    }
+}
+
+/// `Some(true)` for a real directory, `Some(false)` for a symlink or (on Windows) a reparse
+/// point, `None` for anything else (missing, a file).
+fn real_dir(path: &Path) -> Option<bool> {
+    let metadata = fs::symlink_metadata(path).ok()?;
+    if metadata.file_type().is_symlink() {
+        return Some(false);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+
+        // A junction is a reparse point that `is_symlink` does not report.
+        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Some(false);
+        }
+    }
+    metadata.is_dir().then_some(true)
+}
+
+/// The project's main checkout, proven from both sides (fix rounds 1 and 2, T1-1, R1); `Ok(None)`
+/// when this checkout's `.git` is a directory (it is a main checkout, or a plain clone, itself).
+/// Every one of these must hold, or nothing outside this checkout is read:
+/// - this checkout's `.git` is a gitfile (not a symlink) whose own text names
+///   `<main>/.git/worktrees/<name>`;
+/// - **before anything is canonicalized**, each of that raw path's last four components —
+///   `<name>`, `worktrees`, `<main>/.git` and `<main>` — is a real directory: a symlink or a
+///   reparse point is `refused: symlink`;
+/// - the gitfile's target is the git dir `project::find_checkout` resolved;
+/// - that directory's `gitdir` file points back to this checkout's `.git` (canonically);
+/// - its `commondir` resolves to `<main>/.git`, and the repository is not bare.
+///
+/// A root `.git` gitfile, a `--separate-git-dir` or a `commondir` that resolves elsewhere has no
+/// main checkout. Components above `<main>` are not checked (a system path may hold a symlink).
+pub fn main_checkout_of(checkout: &Checkout) -> Result<Option<MainProof>, MainRefusal> {
+    let dot_git = checkout.workspace_root.join(".git");
+    let metadata = fs::symlink_metadata(&dot_git).map_err(|_| MainRefusal::NotAWorktreeGitdir)?;
+    if metadata.file_type().is_symlink() {
+        return Err(MainRefusal::Symlink);
+    }
+    if metadata.is_dir() {
+        return Ok(None);
+    }
+    if !metadata.is_file() {
+        return Err(MainRefusal::NotAWorktreeGitdir);
+    }
+    // The raw target, as the gitfile says it: nothing resolved yet.
+    let line = read_first_line(&dot_git).ok_or(MainRefusal::NotAWorktreeGitdir)?;
+    let target = line
+        .strip_prefix("gitdir:")
+        .map(str::trim)
+        .filter(|target| !target.is_empty())
+        .ok_or(MainRefusal::NotAWorktreeGitdir)?;
+    let target = PathBuf::from(target);
+    let raw = if target.is_relative() {
+        checkout.workspace_root.join(target)
+    } else {
+        target
+    };
+    let named = |path: &Path, name: &str| path.file_name().is_some_and(|n| n == name);
+    let worktrees = raw
+        .parent()
+        .filter(|parent| raw.file_name().is_some() && named(parent, "worktrees"))
+        .ok_or(MainRefusal::NotAWorktreeGitdir)?;
+    let common = worktrees
+        .parent()
+        .filter(|common| named(common, ".git"))
+        .ok_or(MainRefusal::NotAMainGitDir)?;
+    let main = common.parent().ok_or(MainRefusal::NotAMainGitDir)?;
+    // R1: every component a real directory before any canonicalization.
+    for (path, missing) in [
+        (raw.as_path(), MainRefusal::NotAWorktreeGitdir),
+        (worktrees, MainRefusal::NotAWorktreeGitdir),
+        (common, MainRefusal::NotAMainGitDir),
+        (main, MainRefusal::NotAMainGitDir),
+    ] {
+        match real_dir(path) {
+            Some(true) => {}
+            Some(false) => return Err(MainRefusal::Symlink),
+            None => return Err(missing),
+        }
+    }
+    // Only now: identities.
+    let canonical = |path: &Path, refusal| fs::canonicalize(path).map_err(|_| refusal);
+    let git_dir = canonical(&raw, MainRefusal::NotAWorktreeGitdir)?;
+    if fs::canonicalize(&checkout.git_dir).ok().as_ref() != Some(&git_dir) {
+        return Err(MainRefusal::NotAWorktreeGitdir);
+    }
+    // The back-pointer: `<common>/worktrees/<name>/gitdir` names this checkout's `.git`.
+    let back = read_first_line(&raw.join("gitdir")).ok_or(MainRefusal::BackPointerMismatch)?;
+    let back = PathBuf::from(back);
+    let back = if back.is_relative() {
+        raw.join(back)
+    } else {
+        back
+    };
+    let here = canonical(&dot_git, MainRefusal::BackPointerMismatch)?;
+    if fs::canonicalize(&back).ok().as_ref() != Some(&here) {
+        return Err(MainRefusal::BackPointerMismatch);
+    }
+    // `commondir` (which `find_checkout` followed) must lead back to `<main>/.git`.
+    let common_canonical = canonical(common, MainRefusal::NotAMainGitDir)?;
+    if fs::canonicalize(&checkout.common_dir).ok().as_ref() != Some(&common_canonical) {
+        return Err(MainRefusal::CommondirElsewhere);
+    }
+    if crate::init::share::is_bare(common) {
+        return Err(MainRefusal::Bare);
+    }
+    let root = canonical(main, MainRefusal::NotAMainGitDir)?;
+    let this = canonical(&checkout.workspace_root, MainRefusal::NotAMainGitDir)?;
+    if root == this {
+        return Ok(None);
+    }
+    let git = root.join(".git");
+    if fs::canonicalize(&git).ok().as_ref() != Some(&common_canonical) {
+        return Err(MainRefusal::NotAMainGitDir);
+    }
+    let id = |path: &Path| crate::workspace::dir_identity(path).ok_or(MainRefusal::Changed);
+    Ok(Some(MainProof {
+        root_id: id(&root)?,
+        git_id: id(&git)?,
+        root,
+    }))
+}
+
+/// The first line of a small regular file (at most 4 KiB, no-follow), trimmed; `None` when it is
+/// not one, is empty or is not UTF-8.
+fn read_first_line(path: &Path) -> Option<String> {
+    let file = open_regular(path)?;
+    let bytes = read_bounded(file, 4096)?;
+    let text = std::str::from_utf8(&bytes).ok()?;
+    let line = text.lines().next()?.trim();
+    (!line.is_empty()).then(|| line.to_owned())
+}
+
+/// The checkout whose own `.git` directory `common_dir` is ([`main_of_git_dir`]); `None` for a
+/// bare repository or a `--separate-git-dir`. The share step names a candidate's checkout with
+/// it; no file of that checkout is read through it.
+pub fn main_of_common_dir(common_dir: &Path) -> Option<PathBuf> {
+    main_of_git_dir(common_dir).ok()
+}
+
+/// `<main>` when `common_dir` is named `.git`, its parent's `.git` is that very directory (not a
+/// symlink, not a gitfile) and the repository is not bare.
+fn main_of_git_dir(common_dir: &Path) -> Result<PathBuf, MainRefusal> {
+    let not_main = MainRefusal::NotAMainGitDir;
+    if common_dir.file_name().is_none_or(|name| name != ".git") {
+        return Err(not_main);
+    }
+    let parent = common_dir.parent().ok_or(not_main)?;
+    let dot_git = parent.join(".git");
+    let metadata = fs::symlink_metadata(&dot_git).map_err(|_| not_main)?;
+    if !metadata.is_dir() || !fs::symlink_metadata(parent).map_err(|_| not_main)?.is_dir() {
+        return Err(not_main);
+    }
+    let canonical = fs::canonicalize(&dot_git).map_err(|_| not_main)?;
+    if canonical != fs::canonicalize(common_dir).map_err(|_| not_main)? {
+        return Err(not_main);
+    }
+    if crate::init::share::is_bare(common_dir) {
+        return Err(MainRefusal::Bare);
+    }
+    fs::canonicalize(parent).map_err(|_| not_main)
+}
+
+/// The proposed purpose of each name a template of `detected` defines: the comment directly
+/// above it ([`dotenv::names_with_comments`]); the first template that gives a name one wins.
+pub fn template_purposes(root: &Path, detected: &Detected) -> BTreeMap<String, String> {
+    let mut purposes = BTreeMap::new();
+    for file in &detected.env_files {
+        if file.kind != EnvFileKind::Template || file.main_checkout {
+            continue;
+        }
+        let Some(bytes) = read_env(root, &file.path) else {
+            continue;
+        };
+        for (name, purpose) in dotenv::names_with_comments(&bytes) {
+            if let Some(purpose) = purpose {
+                purposes.entry(name).or_insert(purpose);
+            }
+        }
+    }
+    purposes
 }
 
 /// The regular files and the directories the bounded walk saw, relative to the root,
@@ -221,7 +520,7 @@ fn file_name(rel: &str) -> &str {
 /// node and a directory report `None` instead of reading outside the checkout or blocking on a
 /// writer, and a replacement between a path check and the open cannot be followed because there
 /// is no path check: the type is read from the handle.
-fn open_regular(path: &Path) -> Option<fs::File> {
+pub(crate) fn open_regular(path: &Path) -> Option<fs::File> {
     let file = open_no_follow(path)?;
     let metadata = file.metadata().ok()?;
     if !metadata.is_file() {
@@ -297,16 +596,46 @@ fn read_text(root: &Path, rel: &str, limit: u64) -> Option<String> {
     Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
-/// An env file's text, at most `limit` bytes; `None` for an oversized file, a non-regular file, a
-/// symlink or malformed UTF-8. Invalid UTF-8 is a problem, not a name source.
-fn read_env(root: &Path, rel: &str, limit: u64) -> Option<String> {
-    let file = open_regular(&root.join(rel))?;
-    if file.metadata().ok()?.len() > limit {
-        return None;
+/// An env file's bytes for `dotenv::scan_names`: at most one byte past its limit, so the scanner
+/// sees that the file is longer and reports it truncated. `None` for a non-regular file or a
+/// symlink. The buffer is erased when dropped: it holds the file's values.
+fn read_env(root: &Path, rel: &str) -> Option<zeroize::Zeroizing<Vec<u8>>> {
+    read_env_path(&root.join(rel))
+}
+
+/// [`read_env`] by path (doctor reads the same files).
+pub(crate) fn read_env_path(path: &Path) -> Option<zeroize::Zeroizing<Vec<u8>>> {
+    read_bounded(open_regular(path)?, dotenv::SCAN_LIMIT + 1)
+}
+
+/// At most `cap` bytes of `reader`, into one zeroized buffer of `cap` bytes allocated before the
+/// first read and filled through bounded slice reads, so it is never reallocated — not even when
+/// the file grows while it is read (fix round 1, T1-2): no copy of its bytes is left behind in a
+/// freed allocation. Reading `cap` bytes means "longer than `cap - 1`", which the callers use as
+/// their truncation flag. `None` on a read error (the buffer is erased).
+pub(crate) fn read_bounded(
+    mut reader: impl Read,
+    cap: usize,
+) -> Option<zeroize::Zeroizing<Vec<u8>>> {
+    let mut bytes = zeroize::Zeroizing::new(vec![0u8; cap]);
+    let capacity = bytes.capacity();
+    let mut filled = 0;
+    while filled < cap {
+        match reader.read(&mut bytes[filled..]) {
+            Ok(0) => break,
+            Ok(read) => filled += read,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => return None,
+        }
     }
-    let mut bytes = Vec::new();
-    file.take(limit).read_to_end(&mut bytes).ok()?;
-    String::from_utf8(bytes).ok()
+    // Shortening keeps the allocation; the bytes past `filled` were never written.
+    bytes.truncate(filled);
+    debug_assert_eq!(
+        bytes.capacity(),
+        capacity,
+        "the read buffer was reallocated"
+    );
+    Some(bytes)
 }
 
 fn is_build_gradle(rel: &str) -> bool {
@@ -874,9 +1203,10 @@ fn bundle_ids(text: &str) -> Vec<String> {
     ids
 }
 
-/// `.env`, `.env.local` and `.env.*.local` at the root, plus `.env.local` one level down.
-/// Names only, through `dotenv::names`; an unreadable, oversized or malformed file gives none.
-fn env_files(root: &Path, tree: &Tree) -> Vec<EnvFile> {
+/// `.env`, `.env.local` and `.env.*.local` at the root, plus `.env.local` one level down, sorted.
+/// Names only, through `dotenv::scan_names`: a malformed line is `unparseable` and hides no
+/// other name; an unreadable file gives none.
+fn value_files(root: &Path, tree: &Tree, main_checkout: bool) -> Vec<EnvFile> {
     let mut paths: Vec<&str> = tree
         .files
         .iter()
@@ -886,15 +1216,64 @@ fn env_files(root: &Path, tree: &Tree) -> Vec<EnvFile> {
     paths.sort_unstable();
     paths
         .into_iter()
-        .map(|path| EnvFile {
-            path: path.to_owned(),
-            names: env_names(root, path),
-        })
+        .map(|path| env_file(root, path, EnvFileKind::Values, main_checkout))
         .collect()
 }
 
-fn is_env_path(rel: &str) -> bool {
+/// The env templates at depth 1–3, in the walk's order, at most [`MAX_TEMPLATES`]; the flag says
+/// more exist.
+fn templates(root: &Path, tree: &Tree) -> (Vec<EnvFile>, bool) {
+    let mut found = tree
+        .files
+        .iter()
+        .map(String::as_str)
+        .filter(|rel| depth(rel) <= MAX_DEPTH && is_template_name(file_name(rel)));
+    let files: Vec<EnvFile> = found
+        .by_ref()
+        .take(MAX_TEMPLATES)
+        .map(|path| env_file(root, path, EnvFileKind::Template, false))
+        .collect();
+    (files, found.next().is_some())
+}
+
+fn env_file(root: &Path, rel: &str, kind: EnvFileKind, main_checkout: bool) -> EnvFile {
+    let scan = match read_env(root, rel) {
+        Some(bytes) => dotenv::scan_names(&bytes),
+        None => dotenv::NameScan::default(),
+    };
+    EnvFile {
+        path: rel.to_owned(),
+        names: scan.names.into_iter().map(|(_, name)| name).collect(),
+        kind,
+        main_checkout,
+        unparseable: scan.unparseable,
+    }
+}
+
+/// Whether a file name is an env template's: it ends with `.example`, `.sample`, `.template` or
+/// `.dist`, and what remains is `.env` or `env`, starts with `.env.`, or ends with `.env`, `-env`
+/// or `_env` (`.env.example`, `.env.local.example`, `local-env.example`, `app.env.sample`).
+/// Compared without case.
+pub fn is_template_name(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    [".example", ".sample", ".template", ".dist"]
+        .into_iter()
+        .find_map(|suffix| name.strip_suffix(suffix))
+        .is_some_and(|stem| {
+            stem == "env"
+                || stem.starts_with(".env.")
+                || stem.ends_with(".env")
+                || stem.ends_with("-env")
+                || stem.ends_with("_env")
+        })
+}
+
+/// A value file's path relative to its checkout root.
+pub(crate) fn is_env_path(rel: &str) -> bool {
     let name = file_name(rel);
+    if is_template_name(name) {
+        return false;
+    }
     match depth(rel) {
         1 => {
             name == ".env"
@@ -904,17 +1283,6 @@ fn is_env_path(rel: &str) -> bool {
         2 => name == ".env.local",
         _ => false,
     }
-}
-
-fn env_names(root: &Path, rel: &str) -> Vec<String> {
-    let Some(text) = read_env(root, rel, MAX_ENV) else {
-        return Vec::new();
-    };
-    // `names` answers nothing for a file with any problem (fix round 1, R1-1).
-    dotenv::names(&text)
-        .into_iter()
-        .map(|(_, name)| name)
-        .collect()
 }
 
 fn agent_docs(root: &Path) -> Vec<AgentDoc> {
@@ -988,6 +1356,47 @@ mod tests {
         let (names, cut) = first_names(dir.path(), 100, 1_000);
         assert_eq!(names.len(), 50);
         assert!(!cut);
+    }
+
+    /// T1-2: the buffer is allocated once and never grows, whatever the reader delivers.
+    #[test]
+    fn read_bounded_never_reallocates() {
+        /// A reader that never ends: a file that keeps growing.
+        struct Growing;
+        impl Read for Growing {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                let n = buf.len().min(7);
+                buf[..n].fill(b'A');
+                Ok(n)
+            }
+        }
+        let cap = dotenv::SCAN_LIMIT + 1;
+        let expected = vec![0u8; cap].capacity();
+        let bytes = read_bounded(Growing, cap).unwrap();
+        assert_eq!(bytes.len(), cap);
+        assert_eq!(bytes.capacity(), expected);
+        assert!(dotenv::scan_names(&bytes).truncated);
+
+        // A real file that grows between the open and the read.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".env.local");
+        fs::write(&path, "A=1\n").unwrap();
+        let file = open_regular(&path).unwrap();
+        let mut more = fs::OpenOptions::new().append(true).open(&path).unwrap();
+        std::io::Write::write_all(&mut more, &vec![b'#'; cap + 4096]).unwrap();
+        let bytes = read_bounded(file, cap).unwrap();
+        assert_eq!(bytes.len(), cap);
+        assert_eq!(bytes.capacity(), expected);
+        let scan = dotenv::scan_names(&bytes);
+        assert!(scan.truncated && scan.unparseable);
+        assert_eq!(scan.names, vec![(1, "A".to_owned())]);
+
+        // A short file: its length, the same allocation.
+        fs::write(&path, "B=2\n").unwrap();
+        let bytes = read_env_path(&path).unwrap();
+        assert_eq!(&bytes[..], b"B=2\n");
+        assert_eq!(bytes.capacity(), expected);
+        assert!(!dotenv::scan_names(&bytes).truncated);
     }
 
     #[cfg(unix)]

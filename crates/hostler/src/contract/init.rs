@@ -8,6 +8,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::contract::ErrorCode;
 use crate::contract::devices::Platform;
 use crate::contract::doctor::Who;
 
@@ -23,6 +24,14 @@ pub struct InitReport {
     pub proposed_toml: Option<String>,
     pub docs: Vec<DocsChange>,
     pub steps: Vec<Step>,
+    /// The other clones of this repository whose secrets init inspected for the share step
+    /// (P6), in the order they were inspected; names and set state only.
+    #[serde(default)]
+    pub share_candidates: Vec<ShareCandidate>,
+    /// Whether the share step could look the other clones up at all (fix round 1, T1-3): a
+    /// failed `projects.snapshot` is `failed`, never an empty list.
+    #[serde(default)]
+    pub share_inspection: ShareInspection,
     /// The paths written; empty without `--write`.
     pub written: Vec<String>,
     pub service: ServiceAction,
@@ -136,7 +145,84 @@ pub struct Detected {
     pub apps: Vec<DetectedApp>,
     /// Names only, never values.
     pub env_files: Vec<EnvFile>,
+    /// More env templates exist than init reads (20); the first ones in the walk's order are
+    /// listed.
+    #[serde(default)]
+    pub more_templates: bool,
+    /// Whether the project's main checkout was found from this checkout, and if not, why its
+    /// files were not read (fix round 1, T1-1).
+    #[serde(default)]
+    pub main_checkout: MainCheckout,
     pub agent_docs: Vec<AgentDoc>,
+}
+
+/// The project's main checkout as seen from this one (P6, fix round 1 T1-1). Its value files
+/// are read only when it is `found`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum MainCheckout {
+    /// This checkout's `.git` is a directory: it is a main checkout (or a plain clone) itself.
+    #[default]
+    NotAWorktree,
+    /// A linked worktree of the checkout at `root`, proven both ways.
+    Found { root: String },
+    /// This checkout's `.git` is a gitfile, but the main checkout could not be proven; nothing
+    /// outside this checkout was read.
+    Refused { reason: MainRefusal },
+}
+
+/// Why a main checkout was not accepted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum MainRefusal {
+    /// The gitfile does not point to `<common>/worktrees/<name>`: a root gitfile, a
+    /// `--separate-git-dir`, or a symlinked `.git`.
+    NotAWorktreeGitdir,
+    /// `<common>/worktrees/<name>/gitdir` is missing or does not point back to this checkout's
+    /// `.git`.
+    BackPointerMismatch,
+    /// The worktree's `commondir` resolves somewhere other than `<common>`.
+    CommondirElsewhere,
+    /// `<common>` is not a real `<main>/.git` directory.
+    NotAMainGitDir,
+    /// The repository is bare: there is no main checkout.
+    Bare,
+    /// A component of the gitfile's target (`<common>/worktrees/<name>`, `worktrees`, `<common>`
+    /// or `<main>`) or this checkout's `.git` is a symlink or a reparse point (fix round 2, R1).
+    Symlink,
+    /// The main checkout or its `.git` changed between the proof and the end of the reads; every
+    /// result from it was dropped (fix round 2, R2).
+    Changed,
+}
+
+/// What the share step could learn about the other clones (P6, fix round 1 T1-3).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ShareInspection {
+    /// Not attempted: no service, no missing name, or no readable `origin` here.
+    #[default]
+    NotRun,
+    /// `projects.snapshot` answered and every other project was looked at; `share_candidates` is
+    /// what was inspected.
+    Done,
+    /// `projects.snapshot` answered, but not every clone could be looked at (P6-L16, C-2): a cap
+    /// was hit with projects left over, or a project's git config could not be read or its
+    /// `origin` classified. `share_candidates` is what was inspected; another clone may hold
+    /// what is missing.
+    Incomplete {
+        /// 32 project configs were read and more projects were left.
+        config_limit: bool,
+        /// 8 clones were inspected and more projects were left.
+        candidate_limit: bool,
+        /// Projects whose config could not be read or whose `origin` does not parse.
+        unreadable_configs: usize,
+    },
+    /// The service could not be asked or its answer not read (a failed or timed-out call, a
+    /// lost connection, an answer that does not decode): nothing is known about other clones.
+    Failed { code: ErrorCode },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -175,9 +261,57 @@ pub struct DetectedApp {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct EnvFile {
-    /// Relative to the root.
+    /// Relative to the root it lives in: this checkout's, or the main checkout's when
+    /// `main_checkout` is set.
     pub path: String,
     pub names: Vec<String>,
+    /// A value file (`.env.local`) or a template (`.env.example`, `local-env.example`).
+    #[serde(default)]
+    pub kind: EnvFileKind,
+    /// The file is in the project's main checkout, seen from a linked worktree (P6).
+    #[serde(default)]
+    pub main_checkout: bool,
+    /// Some line could not be read as `NAME=` (the names of the other lines are still listed),
+    /// or the file was larger than hostler reads. Never which line or what it holds.
+    #[serde(default)]
+    pub unparseable: bool,
+}
+
+/// What an env file is for (P6).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum EnvFileKind {
+    /// It holds values: `secret import` takes it in.
+    #[default]
+    Values,
+    /// It names the variables and their purposes; it gets no import step.
+    Template,
+}
+
+/// Another clone of this repository on this machine (the same `origin`), as init's share step
+/// inspected it (P6, spec §10.2 step 4).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct ShareCandidate {
+    /// The candidate's main checkout, where the person runs `hostler secret share`.
+    pub root: String,
+    pub outcome: ShareOutcome,
+}
+
+/// What `secret.list` answered for a candidate: the names it holds, or why it could not say.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ShareOutcome {
+    /// The names the candidate holds a value of itself (never a value).
+    Listed { set: Vec<String> },
+    /// The secrets database is locked.
+    Locked,
+    /// The candidate project is not approved.
+    NotApproved,
+    /// Anything else, with its code.
+    Failed { code: ErrorCode },
 }
 
 /// An agent-docs file at the root. On the wire its kind is flattened into it, one
@@ -260,10 +394,26 @@ mod tests {
                     id: "com.example.muse".into(),
                     evidence: "androidApp/build.gradle.kts".into(),
                 }],
-                env_files: vec![EnvFile {
-                    path: ".env.local".into(),
-                    names: vec!["API_KEY".into(), "TOKEN".into()],
-                }],
+                env_files: vec![
+                    EnvFile {
+                        path: ".env.local".into(),
+                        names: vec!["API_KEY".into(), "TOKEN".into()],
+                        kind: EnvFileKind::Values,
+                        main_checkout: true,
+                        unparseable: false,
+                    },
+                    EnvFile {
+                        path: "scripts/agent/local-env.example".into(),
+                        names: vec!["API_KEY".into()],
+                        kind: EnvFileKind::Template,
+                        main_checkout: false,
+                        unparseable: true,
+                    },
+                ],
+                more_templates: false,
+                main_checkout: MainCheckout::Found {
+                    root: "/work/muse-main".into(),
+                },
                 agent_docs: vec![
                     AgentDoc {
                         path: "AGENTS.md".into(),
@@ -304,6 +454,21 @@ mod tests {
             }],
             written: vec![],
             service,
+            share_inspection: ShareInspection::Done,
+            share_candidates: vec![
+                ShareCandidate {
+                    root: "/work/muse".into(),
+                    outcome: ShareOutcome::Listed {
+                        set: vec!["API_KEY".into()],
+                    },
+                },
+                ShareCandidate {
+                    root: "/work/muse-2".into(),
+                    outcome: ShareOutcome::Failed {
+                        code: ErrorCode::NotInProject,
+                    },
+                },
+            ],
         }
     }
 
@@ -378,6 +543,124 @@ mod tests {
             serde_json::from_value::<ServiceAction>(json!({"kind": "would_install"})).unwrap(),
             ServiceAction::WouldInstall { dev_build: false }
         );
+    }
+
+    #[test]
+    fn env_files_and_share_candidates_on_the_wire() {
+        let value =
+            serde_json::to_value(report(ServiceAction::Running, ConfigState::Valid)).unwrap();
+        assert_eq!(
+            value["detected"]["env_files"],
+            json!([
+                {"path": ".env.local", "names": ["API_KEY", "TOKEN"], "kind": "values",
+                 "main_checkout": true, "unparseable": false},
+                {"path": "scripts/agent/local-env.example", "names": ["API_KEY"],
+                 "kind": "template", "main_checkout": false, "unparseable": true},
+            ])
+        );
+        assert_eq!(value["detected"]["more_templates"], false);
+        assert_eq!(
+            value["share_candidates"],
+            json!([
+                {"root": "/work/muse", "outcome": {"kind": "listed", "set": ["API_KEY"]}},
+                {"root": "/work/muse-2", "outcome": {"kind": "failed", "code": "not_in_project"}},
+            ])
+        );
+        for (outcome, kind) in [
+            (ShareOutcome::Locked, "locked"),
+            (ShareOutcome::NotApproved, "not_approved"),
+        ] {
+            let wire = serde_json::to_value(&outcome).unwrap();
+            assert_eq!(wire, json!({"kind": kind}));
+            assert_eq!(
+                serde_json::from_value::<ShareOutcome>(wire).unwrap(),
+                outcome
+            );
+        }
+        assert_eq!(
+            value["detected"]["main_checkout"],
+            json!({"kind": "found", "root": "/work/muse-main"})
+        );
+        assert_eq!(value["share_inspection"], json!({"kind": "done"}));
+        for (state, wire) in [
+            (
+                MainCheckout::NotAWorktree,
+                json!({"kind": "not_a_worktree"}),
+            ),
+            (
+                MainCheckout::Refused {
+                    reason: MainRefusal::NotAWorktreeGitdir,
+                },
+                json!({"kind": "refused", "reason": "not_a_worktree_gitdir"}),
+            ),
+            (
+                MainCheckout::Refused {
+                    reason: MainRefusal::BackPointerMismatch,
+                },
+                json!({"kind": "refused", "reason": "back_pointer_mismatch"}),
+            ),
+            (
+                MainCheckout::Refused {
+                    reason: MainRefusal::CommondirElsewhere,
+                },
+                json!({"kind": "refused", "reason": "commondir_elsewhere"}),
+            ),
+            (
+                MainCheckout::Refused {
+                    reason: MainRefusal::NotAMainGitDir,
+                },
+                json!({"kind": "refused", "reason": "not_a_main_git_dir"}),
+            ),
+            (
+                MainCheckout::Refused {
+                    reason: MainRefusal::Bare,
+                },
+                json!({"kind": "refused", "reason": "bare"}),
+            ),
+            (
+                MainCheckout::Refused {
+                    reason: MainRefusal::Symlink,
+                },
+                json!({"kind": "refused", "reason": "symlink"}),
+            ),
+            (
+                MainCheckout::Refused {
+                    reason: MainRefusal::Changed,
+                },
+                json!({"kind": "refused", "reason": "changed"}),
+            ),
+        ] {
+            assert_eq!(serde_json::to_value(&state).unwrap(), wire);
+            assert_eq!(serde_json::from_value::<MainCheckout>(wire).unwrap(), state);
+        }
+        for (inspection, wire) in [
+            (ShareInspection::NotRun, json!({"kind": "not_run"})),
+            (
+                ShareInspection::Incomplete {
+                    config_limit: false,
+                    candidate_limit: true,
+                    unreadable_configs: 2,
+                },
+                json!({"kind": "incomplete", "config_limit": false, "candidate_limit": true,
+                       "unreadable_configs": 2}),
+            ),
+            (
+                ShareInspection::Failed {
+                    code: ErrorCode::ServiceUnavailable,
+                },
+                json!({"kind": "failed", "code": "service_unavailable"}),
+            ),
+        ] {
+            assert_eq!(serde_json::to_value(&inspection).unwrap(), wire);
+            assert_eq!(
+                serde_json::from_value::<ShareInspection>(wire).unwrap(),
+                inspection
+            );
+        }
+        // The new fields default, so a report written before them still reads.
+        let old: EnvFile = serde_json::from_value(json!({"path": ".env", "names": ["A"]})).unwrap();
+        assert_eq!(old.kind, EnvFileKind::Values);
+        assert!(!old.main_checkout && !old.unparseable);
     }
 
     #[test]

@@ -5,7 +5,7 @@ use std::process::ExitCode;
 
 use clap::{Args, Subcommand};
 
-use crate::cli::output::report;
+use crate::cli::output::{errln, outln, report};
 use crate::cli::secrets::{PERSON_ONLY, call, current_project, project_at, report_error};
 use crate::cli::tty::Tty;
 use crate::contract::HostlerError;
@@ -75,23 +75,23 @@ fn run_approve(path: PathBuf) -> Result<ExitCode, HostlerError> {
     let project_ref = project_at(&path)?;
     let project = call::<ProjectInfo>(Request::ProjectResolve(project_ref.clone()))?;
     let name = sanitize_for_terminal(&project.name);
-    println!("{name}");
-    println!("  dir: {}", sanitize_for_terminal(&project.common_dir));
+    outln!("{name}");
+    outln!("  dir: {}", sanitize_for_terminal(&project.common_dir));
 
     let prompt = format!("Type the project name ({name}) to approve it:");
     if !tty.confirm_typed(&prompt, &project.name)? {
-        eprintln!("[hostler] the name did not match; the project is not approved");
+        errln!("[hostler] the name did not match; the project is not approved");
         return Ok(ExitCode::FAILURE);
     }
     let approved = call::<ProjectInfo>(Request::ProjectApprove(project_ref))?;
-    println!("approved {}", sanitize_for_terminal(&approved.name));
+    outln!("approved {}", sanitize_for_terminal(&approved.name));
     Ok(ExitCode::SUCCESS)
 }
 
 fn print_project(project: &ProjectInfo) {
-    println!("{}", sanitize_for_terminal(&project.name));
-    println!("  dir: {}", sanitize_for_terminal(&project.common_dir));
-    println!(
+    outln!("{}", sanitize_for_terminal(&project.name));
+    outln!("  dir: {}", sanitize_for_terminal(&project.common_dir));
+    outln!(
         "  approved: {}",
         if project.approved { "yes" } else { "no" }
     );
@@ -99,20 +99,20 @@ fn print_project(project: &ProjectInfo) {
 
 fn print_projects(projects: &[ProjectInfo]) {
     if projects.is_empty() {
-        println!("no projects");
+        outln!("no projects");
         return;
     }
     for project in projects {
         // A project whose path now holds another repository (L21).
         if let Some(old_path) = moved_away_path(&project.common_dir, &project.id) {
-            println!(
+            outln!(
                 "{} — waiting at {} (moved away)",
                 sanitize_for_terminal(&project.name),
                 sanitize_for_terminal(old_path)
             );
             continue;
         }
-        println!(
+        outln!(
             "{} — {} ({})",
             sanitize_for_terminal(&project.name),
             sanitize_for_terminal(&project.common_dir),

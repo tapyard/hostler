@@ -9,7 +9,7 @@ use std::process::ExitCode;
 
 use clap::Args;
 
-use crate::cli::output;
+use crate::cli::output::{self, errln, out, out_json};
 use crate::contract::Envelope;
 use crate::contract::doctor::{Check, CheckStatus, DoctorReport, FixResult, Who};
 use crate::doctor::{DoctorOptions, run};
@@ -33,7 +33,7 @@ pub fn main(args: DoctorArgs) -> ExitCode {
     let cwd = match std::env::current_dir() {
         Ok(cwd) => cwd,
         Err(e) => {
-            eprintln!("[hostler] doctor cannot read the current directory: {e}");
+            errln!("[hostler] doctor cannot read the current directory: {e}");
             return ExitCode::from(SETUP_FAILURE);
         }
     };
@@ -43,7 +43,7 @@ pub fn main(args: DoctorArgs) -> ExitCode {
     {
         Ok(runtime) => runtime,
         Err(e) => {
-            eprintln!("[hostler] cannot start the async runtime: {e}");
+            errln!("[hostler] cannot start the async runtime: {e}");
             return ExitCode::from(SETUP_FAILURE);
         }
     };
@@ -59,10 +59,7 @@ pub fn main(args: DoctorArgs) -> ExitCode {
                     data: None,
                     error: Some(e),
                 };
-                println!(
-                    "{}",
-                    serde_json::to_string(&envelope).expect("an envelope always encodes")
-                );
+                out_json(&envelope);
             } else {
                 output::print_error(&e);
             }
@@ -76,12 +73,9 @@ pub fn main(args: DoctorArgs) -> ExitCode {
             data: Some(report),
             error: None,
         };
-        println!(
-            "{}",
-            serde_json::to_string(&envelope).expect("an envelope always encodes")
-        );
+        out_json(&envelope);
     } else {
-        print!("{}", human(&report));
+        out!("{}", human(&report));
     }
     code
 }
@@ -181,10 +175,12 @@ pub fn human(report: &DoctorReport) -> String {
         .iter()
         .filter(|outcome| outcome.result == FixResult::Fixed)
         .count();
+    let plural =
+        |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
     out.push_str(&format!(
-        "\n{} problems, {} warnings; {fixed} fixed\n",
-        count(CheckStatus::Problem),
-        count(CheckStatus::Warn)
+        "\n{}, {}; {fixed} fixed\n",
+        plural(count(CheckStatus::Problem), "problem", "problems"),
+        plural(count(CheckStatus::Warn), "warning", "warnings")
     ));
     out
 }
@@ -258,7 +254,7 @@ mod tests {
             "{text}"
         );
         assert!(
-            text.ends_with("\n1 problems, 1 warnings; 1 fixed\n"),
+            text.ends_with("\n1 problem, 1 warning; 1 fixed\n"),
             "{text}"
         );
     }

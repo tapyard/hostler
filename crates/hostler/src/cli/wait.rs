@@ -15,7 +15,8 @@ pub struct Holder {
     pub command: String,
     pub cwd: String,
     pub pid: u32,
-    pub held: Duration,
+    /// `None`: unknown (a foreign entry without a grant time, P6 F-2).
+    pub held: Option<Duration>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -55,7 +56,8 @@ pub fn wait_line(p: &WaitStatus) -> String {
                     sanitize_for_terminal(&h.command),
                     sanitize_for_terminal(&dir),
                     h.pid,
-                    duration_text(h.held)
+                    h.held
+                        .map_or_else(|| "held for an unknown time".to_owned(), duration_text)
                 )
             })
             .collect::<Vec<_>>()
@@ -96,7 +98,7 @@ mod tests {
                 command: "./gradlew assemble".into(),
                 cwd: "/work/app".into(),
                 pid: 4242,
-                held: Duration::from_secs(185),
+                held: Some(Duration::from_secs(185)),
             }],
             waited: Duration::from_secs(42),
             max_wait,
@@ -133,7 +135,7 @@ mod tests {
             command: "cargo build".into(),
             cwd: "/".into(),
             pid: 7,
-            held: Duration::from_millis(59_999),
+            held: Some(Duration::from_millis(59_999)),
         });
         let line = wait_line(&s);
         assert!(line.contains("(capacity 2)"), "{line}");
@@ -142,6 +144,19 @@ mod tests {
             "{line}"
         );
         assert!(line.contains("Waited 1 min of no limit"), "{line}");
+    }
+
+    /// P6 F-2: a holder without a grant time (an rn-looky task) has an unknown age, not `0 s`.
+    #[test]
+    fn wait_line_holder_of_unknown_age() {
+        let mut s = status(Some(Duration::from_secs(3600)));
+        s.running[0].held = None;
+        assert_eq!(
+            wait_line(&s),
+            "[hostler] Heavy queue (capacity 1): you are 2 of 3. Running: ./gradlew assemble \
+             (app, PID 4242, held for an unknown time). Waited 42 s of 60 min — this is waiting, \
+             not hanging; Ctrl+C withdraws the request."
+        );
     }
 
     #[test]

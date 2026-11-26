@@ -20,6 +20,7 @@ use tokio::time::{Instant, sleep, timeout, timeout_at};
 use tokio_util::codec::{FramedRead, FramedWrite, LinesCodec};
 use zeroize::Zeroizing;
 
+use crate::cli::output::errln;
 use crate::contract::wire::{ClientFrame, Event, Request, ServerFrame};
 use crate::contract::{CONTRACT_VERSION, ErrorCode, HostlerError};
 use crate::paths::{Paths, SocketName};
@@ -514,7 +515,7 @@ impl Client {
             match timeout_at(deadline, Client::connect(paths)).await {
                 Ok(Ok(client)) => {
                     if let Some(old) = replaced {
-                        eprintln!(
+                        errln!(
                             "[hostler] replaced an older hostler service (contract {old} → \
                              {CONTRACT_VERSION})"
                         );

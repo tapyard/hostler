@@ -5,7 +5,13 @@
 //! Rules this module keeps:
 //! - it never rewrites an existing `hostler.toml`, never writes a user-level agent config and
 //!   never commits;
-//! - it never reads a value out of an env file (`detect` gives names only);
+//! - it never reads a value out of an env file (`detect` gives names only, through
+//!   `dotenv::scan_names`, which never reads right of a `=`);
+//! - a template never gets an import step; a value file of the main checkout, seen from a
+//!   worktree, is imported by its absolute path (P6);
+//! - the share step (P6, `share`) only inspects other clones of this repository with
+//!   `secret.list` and lists the person's `hostler secret share`; it never says "nothing to share"
+//!   when a clone could not be inspected;
 //! - every service action follows the plan's table through Task 4's one mechanism
 //!   (probe → `may_stop` → the atomic `service.shutdown`), and an automatic registration never
 //!   takes a development build (D-Q2);
@@ -13,7 +19,9 @@
 
 pub mod detect;
 pub mod docs;
+mod git;
 pub mod propose;
+pub mod share;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -25,7 +33,10 @@ use crate::client::{self, Client, Replace};
 use crate::contract::accounts::AccountInfo;
 use crate::contract::devices::{DeviceInfo, Platform};
 use crate::contract::doctor::Who;
-use crate::contract::init::{ConfigState, Detected, InitReport, LineProblem, ServiceAction, Step};
+use crate::contract::init::{
+    ConfigState, Detected, DocsAction, EnvFileKind, InitReport, LineProblem, ServiceAction,
+    ShareInspection, Step,
+};
 use crate::contract::secrets::{LockState, ProjectInfo, ProjectRef, SecretList, SecretsStatus};
 use crate::contract::wire::Request;
 use crate::contract::{ErrorCode, HostlerError};
@@ -99,7 +110,7 @@ pub async fn run_with(opts: InitOptions, rig: InitRig) -> Result<InitReport, Hos
                 Some(config) => (ConfigState::Valid, Some(config), None),
                 None => {
                     // 2. Detection, then the proposal the run would write.
-                    let detected = detect::detect(&root);
+                    let detected = detect::detect_checkout(&current.checkout);
                     let proposal = propose::propose(&root, &detected);
                     let rendered = config::render(&proposal);
                     (ConfigState::Absent, Some(proposal), Some(rendered))
@@ -127,19 +138,31 @@ pub async fn run_with(opts: InitOptions, rig: InitRig) -> Result<InitReport, Hos
         }
         Err(e) => return Err(e),
     };
-    let root = checkout.workspace_root;
     let steps_config = config.clone().unwrap_or_default();
     let invalid = matches!(state, ConfigState::Invalid { .. });
     // 2. Detection (the config branch above may already have run it; detection is a read).
-    let detected = detect::detect(&root);
+    let detected = detect::detect_checkout(&checkout);
+    // The main checkout only as detection proved it (and found it unchanged after the reads).
+    let main_checkout = match &detected.main_checkout {
+        crate::contract::init::MainCheckout::Found { root } => Some(PathBuf::from(root)),
+        _ => None,
+    };
+    let common_dir = checkout.common_dir.clone();
+    let root = checkout.workspace_root;
     // 4. The docs plan, before anything is written or done: broken markers abort the run with
     //    nothing written.
     let docs_plan = if invalid {
         Vec::new()
     } else {
         let configured = matches!(state, ConfigState::Valid);
-        docs::plan(&root, &detected, &steps_config, configured)
-            .map_err(|problem| config_invalid(&[problem]))?
+        docs::plan(
+            &root,
+            &detected,
+            &steps_config,
+            docs::Facts::of(&detected),
+            configured,
+        )
+        .map_err(|problem| config_invalid(&[problem]))?
     };
     // 5. The service column of the plan's table.
     let service = service_phase(write, &rig).await;
@@ -198,13 +221,58 @@ pub async fn run_with(opts: InitOptions, rig: InitRig) -> Result<InitReport, Hos
             shell,
         ));
     }
-    steps.extend(secret_steps(
+    steps.extend(import_steps(
         &root,
+        main_checkout.as_deref(),
         &detected,
         &steps_config,
-        reads.as_ref(),
         shell,
     ));
+    // The share step (P6): only with a service that resolved this project.
+    // A lookup that failed is `failed`, never an empty list (fix round 1, T1-3).
+    let mut share_candidates = Vec::new();
+    let mut share_inspection = ShareInspection::NotRun;
+    if let Some(reads) = reads.as_ref() {
+        let missing = share_missing(&steps_config, reads);
+        if !missing.is_empty()
+            && let share::Origin::Key(origin) = share::origin_of(&common_dir)
+            && let Ok(paths) = rig.paths.as_ref()
+        {
+            let inspected = match Client::connect(paths).await {
+                Ok(mut client) => share::inspect(&mut client, &common_dir, &origin).await,
+                Err(e) => Err(e.code),
+            };
+            let (failed, gaps) = match inspected {
+                Ok(inspected) => {
+                    share_candidates = inspected.candidates;
+                    let gaps = inspected.gaps;
+                    share_inspection = if gaps.any() {
+                        ShareInspection::Incomplete {
+                            config_limit: gaps.config_limit,
+                            candidate_limit: gaps.candidate_limit,
+                            unreadable_configs: gaps.unreadable_configs,
+                        }
+                    } else {
+                        ShareInspection::Done
+                    };
+                    (None, gaps)
+                }
+                Err(code) => {
+                    share_inspection = ShareInspection::Failed { code };
+                    (Some(code), share::Gaps::default())
+                }
+            };
+            steps.extend(share::share_steps(
+                &share_candidates,
+                failed,
+                gaps,
+                &missing,
+                &root,
+                shell,
+            ));
+        }
+    }
+    steps.extend(request_steps(&steps_config, reads.as_ref(), shell));
     steps.extend(account_steps(&steps_config, reads.as_ref(), shell));
     if let Some(platforms) = missing_devices(&steps_config, reads.as_ref()) {
         steps.push(Step {
@@ -219,13 +287,15 @@ pub async fn run_with(opts: InitOptions, rig: InitRig) -> Result<InitReport, Hos
         });
     }
     steps.push(sandbox_step(socket_of(&rig)));
-    steps.push(Step {
-        id: "init.commit".into(),
-        who: Who::Agent,
-        text: "review and commit hostler.toml and the docs block".into(),
-        command: None,
-        argv: None,
-    });
+    if needs_commit(&root, proposed_toml.is_some(), &docs_plan) {
+        steps.push(Step {
+            id: "init.commit".into(),
+            who: Who::Agent,
+            text: "review and commit hostler.toml and the docs block".into(),
+            command: None,
+            argv: None,
+        });
+    }
     // 8. Writes (never an existing hostler.toml, never a marker-broken file).
     let mut written = Vec::new();
     if write && !invalid {
@@ -245,11 +315,40 @@ pub async fn run_with(opts: InitOptions, rig: InitRig) -> Result<InitReport, Hos
         steps,
         written,
         service: action,
+        share_candidates,
+        share_inspection,
     })
 }
 
 /// Creates `<root>/hostler.toml`, exclusively: a file that appeared since the config was read
 /// (a person or another agent writing one) is never clobbered (P4 review R2-3).
+/// Whether `init.commit` is owed (P6 F-3): something init writes or would write now (a new
+/// `hostler.toml`, a docs file it creates or changes), or a file of init's that git does not
+/// have as it is (`hostler.toml`, a docs target whose block is current) — untracked, ignored,
+/// or changed in the index or the working tree. A file that only links to or imports another
+/// is not init's. When git cannot answer (not installed, not a repository it reads, a call
+/// past its 5 s bound), the step is owed: saying nothing would hide an uncommitted file.
+fn needs_commit(root: &Path, writes_toml: bool, docs_plan: &[docs::Planned]) -> bool {
+    if writes_toml || docs_plan.iter().any(|entry| entry.content.is_some()) {
+        return true;
+    }
+    let mut paths = Vec::new();
+    if root.join("hostler.toml").exists() {
+        paths.push("hostler.toml".to_owned());
+    }
+    paths.extend(
+        docs_plan
+            .iter()
+            .filter(|entry| entry.change.action == DocsAction::Unchanged)
+            .map(|entry| entry.change.path.clone()),
+    );
+    if paths.is_empty() {
+        return false;
+    }
+    // Plumbing only: no hook, filter, diff driver or fsmonitor of the checkout runs (T6b-1).
+    !git::committed_as_is(root, &paths).unwrap_or(false)
+}
+
 fn create_hostler_toml(root: &Path, toml: &[u8]) -> Result<(), HostlerError> {
     use std::io::Write;
 
@@ -771,6 +870,8 @@ fn locked_or_missing(probe: Option<&Probe>) -> bool {
 /// The reads the remaining steps need; `None` when no service answered.
 struct ProjectReads {
     approved: bool,
+    /// `secret.list` answered for this project, so `missing_secrets` is the service's word.
+    secrets_listed: bool,
     /// Declared secrets the service holds no value for.
     missing_secrets: Vec<String>,
     /// The fields of each declared account, by account name.
@@ -791,6 +892,7 @@ async fn project_reads(
     let unlocked = status.state == LockState::Unlocked;
     let mut reads = ProjectReads {
         approved: info.approved,
+        secrets_listed: false,
         missing_secrets: Vec::new(),
         accounts: Vec::new(),
         devices: Vec::new(),
@@ -807,6 +909,7 @@ async fn project_reads(
             )
             .await;
             if let Some(list) = list {
+                reads.secrets_listed = true;
                 reads.missing_secrets = list
                     .secrets
                     .iter()
@@ -945,16 +1048,21 @@ fn service_step_of(kind: ServiceStep, exe: &Path, registered: Option<&Path>, she
     }
 }
 
-/// An env file's person import, and the agent requests for declared secrets still missing.
-fn secret_steps(
+/// A value file's person import, when it holds declared names: this checkout's by its path, the
+/// main checkout's (seen from a worktree) by its absolute path with `--delete`. A template never
+/// gets one.
+fn import_steps(
     root: &Path,
+    main_checkout: Option<&Path>,
     detected: &Detected,
     config: &ProjectConfig,
-    reads: Option<&ProjectReads>,
     shell: Shell,
 ) -> Vec<Step> {
     let mut steps = Vec::new();
     for file in &detected.env_files {
+        if file.kind == EnvFileKind::Template {
+            continue;
+        }
         let declared = file
             .names
             .iter()
@@ -963,25 +1071,76 @@ fn secret_steps(
         if declared == 0 {
             continue;
         }
-        let path = display_path(&root.join(&file.path));
-        let argv = vec![
-            "hostler".to_string(),
-            "secret".to_string(),
-            "import".to_string(),
-            path.clone(),
-        ];
+        let (id, path, mut argv) = if file.main_checkout {
+            let Some(main) = main_checkout else {
+                continue;
+            };
+            let path = display_path(&main.join(&file.path));
+            (
+                format!("init.secrets.import.main-checkout.{}", file.path),
+                path.clone(),
+                vec![
+                    "hostler".to_string(),
+                    "secret".to_string(),
+                    "import".to_string(),
+                    path,
+                ],
+            )
+        } else {
+            let path = display_path(&root.join(&file.path));
+            (
+                format!("init.secrets.import.{}", file.path),
+                file.path.clone(),
+                vec![
+                    "hostler".to_string(),
+                    "secret".to_string(),
+                    "import".to_string(),
+                    path,
+                ],
+            )
+        };
+        let mut text = if file.main_checkout {
+            argv.push("--delete".to_string());
+            format!(
+                "import the main checkout's {path}: its {declared} declared values (only the \
+                 person runs it; --delete removes the file once imported)"
+            )
+        } else {
+            format!(
+                "import {path}'s {declared} declared values (only the person runs it; the file \
+                 can be deleted once imported)"
+            )
+        };
+        if file.unparseable {
+            text.push_str(
+                "; `hostler secret import` names the lines it cannot read; fix them first",
+            );
+        }
         steps.push(Step {
-            id: format!("init.secrets.import.{}", file.path),
+            id,
             who: Who::Person,
-            text: format!(
-                "import {}'s {declared} declared values (only the person runs it; the file can be \
-                 deleted once imported)",
-                file.path
-            ),
+            text,
             command: Some(join_argv(&argv, shell)),
             argv: Some(argv),
         });
     }
+    steps
+}
+
+/// The declared names this project has no value for, as far as the share step can tell: the
+/// service's list when it answered, else every declared name (an unapproved or locked project
+/// cannot say).
+fn share_missing(config: &ProjectConfig, reads: &ProjectReads) -> Vec<String> {
+    if reads.secrets_listed {
+        reads.missing_secrets.clone()
+    } else {
+        config.secrets.keys().cloned().collect()
+    }
+}
+
+/// The agent requests for declared secrets still missing.
+fn request_steps(config: &ProjectConfig, reads: Option<&ProjectReads>, shell: Shell) -> Vec<Step> {
+    let mut steps = Vec::new();
     let missing = reads
         .map(|reads| reads.missing_secrets.clone())
         .unwrap_or_default();
@@ -1768,14 +1927,17 @@ mod tests {
             env_files: vec![EnvFile {
                 path: ".env.local".into(),
                 names: vec!["API_KEY".into()],
+                kind: EnvFileKind::Values,
+                main_checkout: false,
+                unparseable: false,
             }],
             ..Detected::default()
         };
-        let steps = secret_steps(
+        let steps = import_steps(
             Path::new("/Users/a b/proj"),
+            None,
             &detected,
             &config,
-            None,
             Shell::Posix,
         );
         assert_eq!(steps.len(), 1);

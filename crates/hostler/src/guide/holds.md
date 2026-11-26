@@ -15,7 +15,9 @@ sessions, telemetry) are in `hostler guide devices`.
 
 Claims belong to a workspace (one checkout). A command that names a resource from outside a git
 checkout is refused (`not_in_project`): the refusal is exit 78, for `run`, `hold`, `release` and
-`hold renew` alike.
+`hold renew` alike. A checkout is registered as a workspace of its project, a new worktree
+included, by its first heavy run, claim or hold, or by `hostler workspace`; from then on it shows
+under its project (`hostler workspace list`, the app's Projects).
 
 ## The hold commands
 
@@ -112,7 +114,9 @@ Waiting is part of the contract. A run or hold that cannot get its resource prin
 - The line repeats every 30 seconds and on every change until the resource is granted.
 - `--max-wait MIN` bounds the whole run or hold: one deadline from the first wait, covering every
   claim and the heavy slot. Fractions are fine (`1.5`); `0` means no limit. The default is **5**
-  minutes when any claim flag is given. `--max-wait` and `--no-wait` belong to a run that asks for
+  minutes when any claim flag is given without `--heavy`. With `--heavy` it is the heavy default
+  (`$HOSTLER_HEAVY_MAX_WAIT`, else **60** minutes), because the slot can be busy with another
+  agent's long build. `--max-wait` and `--no-wait` belong to a run that asks for
   something: they need `--heavy`, `--screen`, `--account` or `--device`, and without one they are
   a usage error (exit 2).
 - `--no-wait` prints your position and exits **75** at once. On a device whose only blocker is the

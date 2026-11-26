@@ -173,7 +173,9 @@ hostler account set qa-user --field session   # a person; the value at a hidden 
 
 Further runs and holds of the same workspace join its claim (accounts, devices, and the screen
 under a hold); another workspace waits, with a line naming the holder, its command and your
-position. `--max-wait` bounds the whole run (default 5 minutes when a claim is asked for);
+position. `--max-wait` bounds the whole run, claims and the heavy slot alike (default 5 minutes when only
+claims are asked for; with `--heavy` the heavy default, `$HOSTLER_HEAVY_MAX_WAIT` or 60 minutes);
+claims are taken first, so a device stays yours while the run waits for the slot;
 `--no-wait` exits **75**; both need `--heavy` or a claim flag (otherwise exit **2**); Ctrl+C
 withdraws. A run that took a resource ends with one summary line per resource.
 Seizing a live holder is `--force --confirmation <screen|name|device-alias>`, which stops every

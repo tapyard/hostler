@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::time::Instant as TokioInstant;
 
-use crate::cli::output;
+use crate::cli::output::{self, errln, out_json, outln};
 use crate::cli::secrets::secret::read_stdin_value;
 use crate::cli::secrets::{call, current_project, internal, report_error, values_are_arguments};
 use crate::cli::tty::{self, Tty};
@@ -153,7 +153,7 @@ pub fn main(args: AccountArgs) -> ExitCode {
         AccountCommand::Requests { json } => main_requests(json),
         AccountCommand::Decline { id } => match decline(id) {
             Ok(info) => {
-                println!(
+                outln!(
                     "declined {} ({} for project {})",
                     short_id(&info.id),
                     info.name,
@@ -175,7 +175,7 @@ fn checked(name: &str, field: Option<&str>) -> Result<(), ExitCode> {
     } else {
         return Ok(());
     };
-    eprintln!("[hostler] {refusal}");
+    errln!("[hostler] {refusal}");
     Err(ExitCode::from(2))
 }
 
@@ -200,7 +200,7 @@ fn set(name: String, field: String) -> Result<(), HostlerError> {
         field: field.clone(),
         value,
     }))?;
-    println!("stored {name}.{field}");
+    outln!("stored {name}.{field}");
     Ok(())
 }
 
@@ -221,24 +221,28 @@ fn remove(name: String, field: Option<String>) -> Result<RemoveOutcome, HostlerE
 
 fn print_list(accounts: &[AccountInfo]) {
     if accounts.is_empty() {
-        println!("no accounts; a person adds one with `hostler account set NAME --field FIELD`");
+        outln!("no accounts; a person adds one with `hostler account set NAME --field FIELD`");
         return;
     }
-    let width = accounts
-        .iter()
-        .map(|a| a.name.len())
-        .max()
-        .unwrap_or(0)
-        .max("NAME".len());
-    let fields: Vec<String> = accounts.iter().map(|a| a.fields.join(", ")).collect();
-    let fields_width = fields
-        .iter()
-        .map(String::len)
-        .max()
-        .unwrap_or(0)
-        .max("FIELDS".len());
-    println!("{:<width$}  {:<fields_width$}  HOLDER", "NAME", "FIELDS");
-    for (account, fields) in accounts.iter().zip(&fields) {
+    for line in list_lines(accounts) {
+        outln!("{line}");
+    }
+}
+
+/// The account table; each column as wide as its content, in characters (P6 F-4).
+fn list_lines(accounts: &[AccountInfo]) -> Vec<String> {
+    let mut rows = vec![vec![
+        "NAME".to_owned(),
+        "FIELDS".to_owned(),
+        "HOLDER".to_owned(),
+    ]];
+    for account in accounts {
+        let fields = account
+            .fields
+            .iter()
+            .map(|f| sanitize_for_terminal(f))
+            .collect::<Vec<_>>()
+            .join(", ");
         let holder = account.holder.as_ref().map_or_else(
             || "-".to_string(),
             |h| {
@@ -250,15 +254,13 @@ fn print_list(accounts: &[AccountInfo]) {
                 format!("{} ({kind})", sanitize_for_terminal(&h.workspace_path))
             },
         );
-        println!(
-            "{:<width$}  {fields:<fields_width$}  {holder}",
-            account.name
-        );
+        rows.push(vec![sanitize_for_terminal(&account.name), fields, holder]);
     }
+    output::columns(&rows)
 }
 
 fn print_removal(outcome: &RemoveOutcome) {
-    println!(
+    outln!(
         "{}",
         if outcome.removed {
             "removed"
@@ -341,7 +343,7 @@ pub fn main_request(
         || fields.len() > crate::secrets::engine::MAX_ACCOUNT_FIELDS
         || fields.iter().any(|f| !valid_field_name(f))
     {
-        eprintln!("[hostler] {INVALID_FIELD_NAME}");
+        errln!("[hostler] {INVALID_FIELD_NAME}");
         return ExitCode::from(2);
     }
     let runtime = match tokio::runtime::Builder::new_current_thread()
@@ -380,14 +382,18 @@ fn finish(json: bool, result: Result<AccountRequestInfo, HostlerError>, code: u8
                 error: Some(e),
             },
         };
-        println!(
-            "{}",
-            serde_json::to_string(&envelope).expect("an envelope always encodes")
-        );
+        out_json(&envelope);
     } else if let Err(e) = &result {
         output::print_error(e);
     }
     code
+}
+
+/// The human line of a stored request: the person stored the fields, and how the agent uses
+/// the account (P6 F3; a bare `stored` read as if the agent had stored something).
+fn stored_line(name: &str) -> String {
+    let name = sanitize_for_terminal(name);
+    format!("stored: account {name} is set; use it with hostler run --account {name}")
 }
 
 /// The exit code and human output of a decided state.
@@ -395,20 +401,20 @@ fn decided(json: bool, info: AccountRequestInfo) -> u8 {
     let code = match info.state {
         crate::contract::secrets::RequestState::Stored => {
             if !json {
-                println!("stored");
+                outln!("{}", stored_line(&info.name));
             }
             0
         }
         crate::contract::secrets::RequestState::Declined => {
             if !json {
-                println!("declined");
+                outln!("declined");
             }
             1
         }
         crate::contract::secrets::RequestState::Withdrawn
         | crate::contract::secrets::RequestState::TimedOut => {
             // A status line: on stderr with `--json` too.
-            eprintln!(
+            errln!(
                 "[hostler] The account request for {} was withdrawn by an operator, or because \
                  its requester was gone; not waiting any more.",
                 info.name
@@ -501,7 +507,7 @@ async fn wait_for_answer(
         let changed = printed.is_none_or(|(_, shown)| shown != locked);
         if printed.is_none_or(|(at, _)| wait::should_print(at, now, changed)) {
             let waited = now.saturating_duration_since(stop.since);
-            eprintln!(
+            errln!(
                 "{}",
                 request_line(
                     &waiter.req.name,
@@ -629,12 +635,12 @@ async fn give_up(
     match stopped {
         Stopped::TimedOut => {
             let limit = max_wait.map_or_else(String::new, wait::duration_text);
-            eprintln!(
+            errln!(
                 "[hostler] Gave up after {limit} waiting for {}; {outcome}.",
                 waiter.req.name
             );
         }
-        Stopped::Interrupted => eprintln!("[hostler] Interrupted; {outcome}."),
+        Stopped::Interrupted => errln!("[hostler] Interrupted; {outcome}."),
     }
     if json {
         finish(json, answer, code)
@@ -845,24 +851,35 @@ fn now_ms() -> i64 {
         .map_or(0, |d| d.as_millis() as i64)
 }
 
+// `report` takes a `fn(&T)` for the answer's `T`, here a `Vec`.
+#[allow(clippy::ptr_arg)]
 fn print_requests(requests: &Vec<AccountRequestInfo>) {
     if requests.is_empty() {
-        println!("no pending account requests");
+        outln!("no pending account requests");
         return;
     }
-    let now = now_ms();
-    for r in requests {
-        let age = Duration::from_millis((now - r.created_at_ms).max(0) as u64);
-        println!(
-            "{}  {}  {}  {}  {} ago  {}",
-            short_id(&r.id),
-            sanitize_for_terminal(&r.project_name),
-            r.name,
-            r.fields.join(","),
-            wait::duration_text(age),
-            sanitize_for_terminal(&r.reason)
-        );
+    for line in request_lines(requests, now_ms()) {
+        outln!("{line}");
     }
+}
+
+/// One aligned line per pending request: id, project, name, fields, age, reason (P6 F-4).
+fn request_lines(requests: &[AccountRequestInfo], now: i64) -> Vec<String> {
+    let rows: Vec<Vec<String>> = requests
+        .iter()
+        .map(|r| {
+            let age = Duration::from_millis((now - r.created_at_ms).max(0) as u64);
+            vec![
+                short_id(&r.id).to_string(),
+                sanitize_for_terminal(&r.project_name),
+                sanitize_for_terminal(&r.name),
+                sanitize_for_terminal(&r.fields.join(",")),
+                format!("{} ago", wait::duration_text(age)),
+                sanitize_for_terminal(&r.reason),
+            ]
+        })
+        .collect();
+    output::columns(&rows)
 }
 
 /// `account.decline` (spec §8.4/§8.5): a person command. The terminal check first, then the
@@ -919,7 +936,7 @@ async fn prove_waiting(client: &mut Client, password: &SecretValue) -> Result<()
                 if wait > LIMIT_WAIT_MAX_MS {
                     return Err(e);
                 }
-                eprintln!(
+                errln!(
                     "[hostler] the service checks the next password in {} s; waiting",
                     wait.div_ceil(1000)
                 );
@@ -932,6 +949,90 @@ async fn prove_waiting(client: &mut Client, password: &SecretValue) -> Result<()
 
 #[cfg(test)]
 mod tests {
+    /// P6 F-4: the account table and the request list align to their content.
+    #[test]
+    fn account_columns_size_to_their_content() {
+        use crate::contract::accounts::{AccountInfo, AccountRequestInfo};
+        use crate::contract::claims::{ClaimKind, ClaimSummary};
+        let holder = ClaimSummary {
+            id: "c1".into(),
+            resource: "account qa-user".into(),
+            kind: ClaimKind::Lease,
+            workspace_path: "/work/a".into(),
+            pid: Some(1),
+            command: None,
+            since_ms: 0,
+            expires_at_ms: None,
+            linked: 0,
+        };
+        let accounts = [
+            AccountInfo {
+                name: "qa-user".into(),
+                fields: vec!["session".into(), "env".into()],
+                holder: Some(holder),
+            },
+            AccountInfo {
+                name: "x".into(),
+                fields: vec!["pin".into()],
+                holder: None,
+            },
+        ];
+        assert_eq!(
+            super::list_lines(&accounts),
+            [
+                "NAME     FIELDS        HOLDER",
+                "qa-user  session, env  /work/a (run)",
+                "x        pin           -",
+            ]
+        );
+        let request =
+            |id: &str, project: &str, name: &str, fields: &[&str], age_ms, reason: &str| {
+                AccountRequestInfo {
+                    id: id.into(),
+                    project_id: "p".into(),
+                    project_name: project.into(),
+                    name: name.into(),
+                    fields: fields.iter().map(|f| (*f).to_owned()).collect(),
+                    reason: reason.into(),
+                    state: crate::contract::secrets::RequestState::Pending,
+                    requester_pid: 1,
+                    created_at_ms: 1_000_000_i64 - age_ms,
+                    answered_at_ms: None,
+                }
+            };
+        let requests = [
+            request(
+                "1a2b3c4d-0000-4000-8000-000000000000",
+                "muse-pilot-a",
+                "qa-user",
+                &["session", "env"],
+                185_000,
+                "e2e login",
+            ),
+            request("ffff0000-0000", "b", "x", &["pin"], 5_000, "why"),
+        ];
+        assert_eq!(
+            super::request_lines(&requests, 1_000_000),
+            [
+                "1a2b3c4d  muse-pilot-a  qa-user  session,env  3 min ago  e2e login",
+                "ffff0000  b             x        pin          5 s ago    why",
+            ]
+        );
+    }
+
+    /// P6 F3: who stored what, and how to use it; a name is text, never terminal control.
+    #[test]
+    fn stored_line_says_the_account_is_set_and_how_to_use_it() {
+        assert_eq!(
+            super::stored_line("qa-user"),
+            "stored: account qa-user is set; use it with hostler run --account qa-user"
+        );
+        assert_eq!(
+            super::stored_line("qa\u{7}"),
+            "stored: account qa\u{FFFD} is set; use it with hostler run --account qa\u{FFFD}"
+        );
+    }
+
     use clap::Parser;
 
     use super::*;
