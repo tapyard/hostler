@@ -17,7 +17,7 @@ struct DebugCommands: Commands {
     /// The command's accessibility identifier, and the marker `scripts/macos.sh app` looks for
     /// in the Release binary: a string nothing but this file contains (a title such as
     /// "Reveal Popover" could one day also come from a string catalog).
-    static let marker = "io.github.dzamataev.hostler.debug.reveal-popover"
+    static let marker = "io.github.tapyard.hostler.debug.reveal-popover"
 
     @MainActor static func revealPopover(model: AppModel) {
         model.statusItem?.revealPanel()

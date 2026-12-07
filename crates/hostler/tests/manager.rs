@@ -16,7 +16,7 @@ fn launchd_plist_contains_label_and_args() {
     let (_dir, paths) = paths();
     let plist = manager::launchd::render_definition(Path::new(EXE), &paths);
 
-    assert!(plist.contains("<string>io.github.dzamataev.hostler</string>"));
+    assert!(plist.contains("<string>io.github.tapyard.hostler</string>"));
     assert!(plist.contains(&format!("<string>{EXE}</string>")));
     assert!(plist.contains("<string>service</string>"));
     assert!(plist.contains("<string>run</string>\n    <string>--managed</string>"));

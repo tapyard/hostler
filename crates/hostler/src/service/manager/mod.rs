@@ -492,7 +492,7 @@ mod tests {
     #[test]
     fn registration_of_file_tells_current_from_outdated() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("io.github.dzamataev.hostler.plist");
+        let path = dir.path().join("io.github.tapyard.hostler.plist");
         let current = launchd::definition_is_current;
         assert_eq!(
             registration_of_file(Some(&path), current),

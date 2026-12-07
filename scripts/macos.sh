@@ -79,7 +79,7 @@ cmd_build() {
 debug_only_markers=(
     HOSTLER_APP_TEST_OPEN_POPOVER
     HOSTLER_APP_TEST_KEEP_POPOVER
-    io.github.dzamataev.hostler.debug.reveal-popover
+    io.github.tapyard.hostler.debug.reveal-popover
 )
 
 check_release_has_no_debug_hooks() {

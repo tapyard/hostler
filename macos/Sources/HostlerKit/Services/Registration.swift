@@ -19,10 +19,10 @@ public protocol RegistrationReading: Sendable {
     func registration() -> Registration?
 }
 
-/// The LaunchAgent plist `~/Library/LaunchAgents/io.github.dzamataev.hostler.plist`
+/// The LaunchAgent plist `~/Library/LaunchAgents/io.github.tapyard.hostler.plist`
 /// (`service/manager/launchd.rs`). Read only; the app never writes or loads it.
 public struct LaunchAgentRegistration: RegistrationReading {
-    public static let label = "io.github.dzamataev.hostler"
+    public static let label = "io.github.tapyard.hostler"
 
     public let plistPath: String
 

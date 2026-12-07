@@ -213,7 +213,7 @@ public final class POSIXSocketStream: SocketStream, @unchecked Sendable {
     private let lock = NSLock()
     private var isShutDown = false
     private var readerStarted = false
-    private let writeQueue = DispatchQueue(label: "io.github.dzamataev.hostler.app.socket-write")
+    private let writeQueue = DispatchQueue(label: "io.github.tapyard.hostler.app.socket-write")
     let maxLineBytes: Int
 
     init(fd: Int32, maxLineBytes: Int = Contract.maxFrameBytes) {

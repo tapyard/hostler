@@ -284,7 +284,7 @@ The interface follows the system language; CLI output and the contract stay Engl
 
 - [ ] **Nothing is left behind.** Steps: quit the app, stop the scratch service, remove the
       scratch home. Expected: no `Hostler` app process, no service for the scratch home, and the
-      owner's registered service is untouched (`launchctl print gui/$(id -u)/io.github.dzamataev.hostler`
+      owner's registered service is untouched (`launchctl print gui/$(id -u)/io.github.tapyard.hostler`
       shows its pid unchanged).
 - [ ] **No value was printed anywhere.** Expected: nothing in the run printed, logged or copied
       a real value; the throwaway values used above are safe to discard.

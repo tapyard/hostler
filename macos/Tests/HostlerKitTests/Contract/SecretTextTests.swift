@@ -36,7 +36,7 @@ import HostlerKit
     @Test func aLoggerInterpolationShowsNoValue() throws {
         let secret = SecretText(value)
         let marker = "secret-text-test-\(UUID().uuidString)"
-        let logger = Logger(subsystem: "io.github.dzamataev.hostler.tests", category: "secret-text")
+        let logger = Logger(subsystem: "io.github.tapyard.hostler.tests", category: "secret-text")
         // `.public`, so the test sees what a log stream with private data enabled would show.
         logger.log("\(marker, privacy: .public) \(secret, privacy: .public)")
         let store = try OSLogStore(scope: .currentProcessIdentifier)

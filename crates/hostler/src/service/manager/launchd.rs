@@ -6,7 +6,7 @@ use crate::paths::Paths;
 
 use super::xml_escape;
 
-pub const LABEL: &str = "io.github.dzamataev.hostler";
+pub const LABEL: &str = "io.github.tapyard.hostler";
 
 /// `ProcessType` is `Interactive`: the service is on agents' request path, and the emulators
 /// and adb server it starts are part of its launchd job. Unset (or `Standard`) applies "light
@@ -210,7 +210,7 @@ mod tests {
         )));
         assert!(unload_absent(&CommandOutcome::new(
             false,
-            "Could not find service \"io.github.dzamataev.hostler\" in domain for user gui: 501"
+            "Could not find service \"io.github.tapyard.hostler\" in domain for user gui: 501"
         )));
         assert!(!unload_absent(&CommandOutcome::new(
             false,

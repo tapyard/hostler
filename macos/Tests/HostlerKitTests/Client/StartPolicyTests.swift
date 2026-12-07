@@ -71,7 +71,7 @@ import Testing
         <?xml version="1.0" encoding="UTF-8"?>
         <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
         <plist version="1.0"><dict>
-        <key>Label</key><string>io.github.dzamataev.hostler</string>
+        <key>Label</key><string>io.github.tapyard.hostler</string>
         \(body)
         </dict></plist>
         """.utf8)
@@ -107,7 +107,7 @@ import Testing
 
     @Test func thePlistIsTheLaunchAgentOfTheLabel() {
         #expect(LaunchAgentRegistration(homeDirectory: "/Users/someone").plistPath
-            == "/Users/someone/Library/LaunchAgents/io.github.dzamataev.hostler.plist")
+            == "/Users/someone/Library/LaunchAgents/io.github.tapyard.hostler.plist")
     }
 
     @Test func aFileOnDiskIsRead() throws {

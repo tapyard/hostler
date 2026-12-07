@@ -6,7 +6,7 @@ import Testing
 /// These run inside the real app, launched by xcodebuild as the test host.
 @Suite @MainActor struct HostedLaunchTests {
     @Test func theTestsAreHostedInTheHostlerApp() {
-        #expect(Bundle.main.bundleIdentifier == "io.github.dzamataev.hostler.app")
+        #expect(Bundle.main.bundleIdentifier == "io.github.tapyard.hostler.app")
     }
 
     /// Lead ruling P5-L5 (3): the host app knows it hosts tests and started nothing — no

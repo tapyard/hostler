@@ -8,7 +8,7 @@ import Testing
 /// the general one, so the person's clipboard is never touched.
 @Suite(.timeLimit(.minutes(1))) @MainActor struct PasteboardTests {
     struct Board {
-        let raw = NSPasteboard(name: NSPasteboard.Name("io.github.dzamataev.hostler.tests.\(UUID().uuidString)"))
+        let raw = NSPasteboard(name: NSPasteboard.Name("io.github.tapyard.hostler.tests.\(UUID().uuidString)"))
         let sleeper = FakeSleeper()
         let writer: SystemPasteboard
         let clipboard: ConcealedClipboard

@@ -47,7 +47,7 @@ targets:
         product: HostlerKit
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: io.github.dzamataev.hostler.app
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.tapyard.hostler.app
         PRODUCT_NAME: Hostler
         PRODUCT_MODULE_NAME: Hostler
         EXECUTABLE_NAME: Hostler
@@ -84,7 +84,7 @@ targets:
       - target: Hostler
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: io.github.dzamataev.hostler.app.tests
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.tapyard.hostler.app.tests
         PRODUCT_NAME: HostlerTests
         GENERATE_INFOPLIST_FILE: YES
         BUNDLE_LOADER: $(TEST_HOST)
