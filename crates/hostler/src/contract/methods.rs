@@ -63,6 +63,8 @@ pub enum Answer {
     ForgetRecord,
     ProjectsSnapshot,
     RequestsSnapshot,
+    MachinesSnapshot,
+    PowerOutcome,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,6 +94,11 @@ pub const SEIZE_COMMIT_MS: u64 = 15_000;
 /// `devices.show`: with `fresh_sessions`, up to 6 s for a sessions read that started after the
 /// call (L49, P2-15). One bound per method: a plain show gets the same.
 pub const DEVICES_SHOW_MS: u64 = 10_000;
+/// `machines.refresh`: one read per machine, each bounded at 40 s, eight at once: two
+/// batches (16 machines) with room. A read already running is waited for instead.
+pub const MACHINES_REFRESH_MS: u64 = 100_000;
+/// `machines.power`: a wake on its relay (20 s) or a power command (30 s), with room.
+pub const MACHINES_POWER_MS: u64 = 45_000;
 /// `heavy.stop`: SIGTERM, the grace, SIGKILL and the check that nothing is left.
 pub const HEAVY_STOP_MS: u64 = 60_000;
 
@@ -234,6 +241,15 @@ pub const METHODS: &[MethodSpec] = &[
     gated("heavy.stop", A::QueueStopOutcome, HEAVY_STOP_MS),
     spec("projects.snapshot", A::ProjectsSnapshot, CALL_MS, true),
     spec("requests.snapshot", A::RequestsSnapshot, CALL_MS, true),
+    // ---- P7 ----
+    spec("machines.snapshot", A::MachinesSnapshot, CALL_MS, true),
+    spec(
+        "machines.refresh",
+        A::MachinesSnapshot,
+        MACHINES_REFRESH_MS,
+        true,
+    ),
+    spec("machines.power", A::PowerOutcome, MACHINES_POWER_MS, true),
 ];
 
 /// The spec of a wire method name.
@@ -327,6 +343,9 @@ pub fn method_name(request: &Request) -> &'static str {
         Request::HeavyStop { .. } => "heavy.stop",
         Request::ProjectsSnapshot => "projects.snapshot",
         Request::RequestsSnapshot => "requests.snapshot",
+        Request::MachinesSnapshot => "machines.snapshot",
+        Request::MachinesRefresh { .. } => "machines.refresh",
+        Request::MachinesPower(_) => "machines.power",
     }
 }
 

@@ -329,9 +329,6 @@ mod tests {
     }
 
     fn sample_paths() -> Paths {
-        Paths::under(
-            std::path::PathBuf::from("/home/alice/.local/share/hostler"),
-            false,
-        )
+        Paths::under(std::path::PathBuf::from("/home/alice/.hostler"), false)
     }
 }

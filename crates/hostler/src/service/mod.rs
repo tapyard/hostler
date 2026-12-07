@@ -189,7 +189,12 @@ async fn serve_locked(paths: &Paths) -> anyhow::Result<()> {
         paths.socket
     );
     // Dropping the listener removes the socket file while the lock is still held.
-    server::serve(listener, engine, claims, secrets, devices, events, shutdown).await
+    let machines =
+        crate::machines::service::MachinesService::new(paths.machines.clone(), events.clone());
+    server::serve(
+        listener, engine, claims, secrets, devices, machines, events, shutdown,
+    )
+    .await
 }
 
 /// L58, debug builds only: `HOSTLER_TEST_OWNER_PID` names the test process a service started by

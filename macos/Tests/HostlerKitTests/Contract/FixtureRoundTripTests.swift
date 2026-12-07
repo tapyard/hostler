@@ -12,7 +12,7 @@ import HostlerKit
             .sorted()
         #expect(files == contractFixtureNames.sorted())
         #expect(files.filter { $0.hasPrefix("request.") }.count == HostlerMethod.allCases.count)
-        #expect(files.filter { $0.hasPrefix("error.") }.count == 40)
+        #expect(files.filter { $0.hasPrefix("error.") }.count == 41)
     }
 
     @Test(arguments: contractFixtureNames)

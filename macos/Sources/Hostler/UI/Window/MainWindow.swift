@@ -9,11 +9,12 @@ enum WindowSection: Hashable, Sendable {
     case accounts
     case secrets
     case projects
+    case machines
     case workspace(String)
 
     /// The top group, in the sidebar's order.
-    static let topLevel: [WindowSection] = [.allDevices, .queue, .screen, .accounts, .secrets,
-                                            .projects]
+    static let topLevel: [WindowSection] = [.allDevices, .machines, .queue, .screen, .accounts,
+                                            .secrets, .projects]
 
     var id: String {
         switch self {
@@ -23,6 +24,7 @@ enum WindowSection: Hashable, Sendable {
         case .accounts: "accounts"
         case .secrets: "secrets"
         case .projects: "projects"
+        case .machines: "machines"
         case .workspace(let id): "workspace:\(id)"
         }
     }
@@ -35,6 +37,7 @@ enum WindowSection: Hashable, Sendable {
         case .accounts: String(localized: "Accounts")
         case .secrets: String(localized: "Secrets")
         case .projects: String(localized: "Projects")
+        case .machines: String(localized: "Machines")
         case .workspace: String(localized: "Workspace")
         }
     }
@@ -47,6 +50,7 @@ enum WindowSection: Hashable, Sendable {
         case .accounts: .accounts
         case .secrets: .secrets
         case .projects: .projects
+        case .machines: .machines
         case .workspace: .projects
         }
     }
@@ -63,6 +67,7 @@ struct MainWindow: View {
 
     @State private var section: WindowSection? = .allDevices
     @SceneStorage("window.device") private var selectedDeviceID: String?
+    @SceneStorage("window.machine") private var selectedMachine: String?
 
     init(model: AppModel, store: HostlerStore? = nil) {
         self.model = model
@@ -84,7 +89,8 @@ struct MainWindow: View {
     /// the request is taken once so it does not pull the person back later.
     private func followRequestedSection() {
         guard let target = model.requestedSection else { return }
-        SectionRouting.apply(target, section: &section, device: &selectedDeviceID)
+        SectionRouting.apply(target, section: &section, device: &selectedDeviceID,
+                             machine: &selectedMachine)
         model.requestedSection = nil
     }
 
@@ -114,6 +120,9 @@ struct MainWindow: View {
             case .projects:
                 ProjectsView(store: store, actions: ProjectsActions(client: client),
                              doctor: actions)
+            case .machines:
+                MachinesView(store: store, actions: MachinesActions(client: client),
+                             selectedMachine: $selectedMachine)
             }
         } else {
             WaitingForStoreView(connection: model.connection?.state)
@@ -134,17 +143,20 @@ struct MainWindow: View {
 }
 
 /// How a notification's click reaches the sidebar (plan Task 11): the queue opens its section,
-/// a device opens All Devices with that device selected, and a request's click opens the
-/// popover instead (it never comes here).
+/// a device opens All Devices with that device selected, a machine's alert opens Machines with
+/// that machine selected, and a request's click opens the popover instead (it never comes here).
 enum SectionRouting {
     static func apply(_ target: NotificationTarget, section: inout WindowSection?,
-                      device: inout String?) {
+                      device: inout String?, machine: inout String?) {
         switch target {
         case .queue:
             section = .queue
         case .device(let id):
             device = id.rawValue
             section = .allDevices
+        case .machine(let name):
+            machine = name
+            section = .machines
         case .popover:
             break
         }

@@ -155,6 +155,57 @@ import Testing
         #expect(back.isEmpty)
     }
 
+    @Test func aNewMachineAlertNotifiesOnceAndTheFirstReadIsABaseline() {
+        func alert(_ kind: AlertKind, _ message: String = "x") -> MachineAlert {
+            MachineAlert(kind: kind, message: message)
+        }
+        // The first read already has an alert: a baseline, nothing posted.
+        var first = baseline()
+        first.machines = Mk.machines(seq: 1, [Mk.machine("desktop", alerts: [alert(.disk)])])
+        let (atFirst, notified) = NotificationRules.evaluate(
+            old: NotificationFacts(), new: facts(first), settings: NotificationSettings(),
+            notified: NotifiedSubjects())
+        #expect(atFirst.isEmpty)
+        #expect(notified.contains("machine-alert:desktop|disk"))
+
+        // A second disk alert of the same kind is the same subject; a new kind notifies.
+        var next = first
+        next.machines = Mk.machines(seq: 2, [
+            Mk.machine("desktop", alerts: [alert(.disk, "/ full"), alert(.disk, "/data full")]),
+            Mk.machine("vps1", state: .offline, alerts: [alert(.unreachable)]),
+        ])
+        let (notes, later) = NotificationRules.evaluate(
+            old: facts(first), new: facts(next), settings: NotificationSettings(), notified: notified)
+        #expect(notes.map(\.id) == ["machine-alert:vps1|unreachable"])
+        #expect(notes.map(\.kind) == [.machineAlert])
+        #expect(notes.map(\.target) == [.machine("vps1")])
+        #expect(notes.first?.title == "A machine is not answering")
+        #expect(notes.first?.body == "One of your machines needs attention. Open hostler to see which.")
+
+        // Turned off: recorded, not posted.
+        var off = NotificationSettings()
+        off.machineAlert = false
+        var third = next
+        third.machines = Mk.machines(seq: 3, [Mk.machine("desktop", alerts: [alert(.memory)])])
+        let (gated, gatedNotified) = NotificationRules.evaluate(
+            old: facts(next), new: facts(third), settings: off, notified: later)
+        #expect(gated.isEmpty)
+        #expect(gatedNotified.contains("machine-alert:desktop|memory"))
+
+        // Without a machines snapshot there are no machine facts at all.
+        var none = baseline()
+        none.machines = nil
+        #expect(facts(none).machineAlerts == nil)
+    }
+
+    @Test func settingsSavedBeforeMachineAlertsKeepTheirChoicesAndTurnTheNewKindOn() throws {
+        let stored = #"{"newDevice":false,"request":true,"stuckTask":false,"seizure":true}"#
+        let settings = try JSONDecoder().decode(NotificationSettings.self, from: Data(stored.utf8))
+        #expect(!settings.newDevice)
+        #expect(!settings.stuckTask)
+        #expect(settings.request && settings.seizure && settings.machineAlert)
+    }
+
     @Test func seizuresBeforeTheFirstReadAndHostlerSeizureEventsAreNoSubjects() {
         var model = baseline()
         model.claimHistory = [seized("c0", at: since - 1), seized("c1", at: since)]

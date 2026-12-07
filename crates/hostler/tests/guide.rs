@@ -97,8 +97,8 @@ fn guide_lists_topics() {
 #[test]
 fn guide_lists_the_table_in_order() {
     let expected = [
-        "start", "heavy", "secrets", "holds", "devices", "screen", "accounts", "init", "doctor",
-        "sandbox", "recovery",
+        "start", "heavy", "secrets", "holds", "devices", "screen", "machines", "accounts", "init",
+        "doctor", "sandbox", "recovery",
     ];
     let table: Vec<&str> = hostler::guide::TOPICS.iter().map(|t| t.name).collect();
     assert_eq!(table, expected);

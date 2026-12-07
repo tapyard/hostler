@@ -314,7 +314,7 @@ struct LiveServiceTests {
         #expect(reached, "state: \(state)")
         guard case .mismatch(let client, let serviceContract, let version, let recovery) = state
         else { return }
-        #expect(client == 5)
+        #expect(client == 6)
         #expect(serviceContract == 4)
         #expect(!version.isEmpty)
         #expect(recovery != nil)

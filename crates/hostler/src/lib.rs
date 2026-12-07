@@ -8,6 +8,7 @@ pub mod doctor;
 pub mod guide;
 pub mod heavy;
 pub mod init;
+pub mod machines;
 pub mod mask;
 pub mod paths;
 pub mod procs;

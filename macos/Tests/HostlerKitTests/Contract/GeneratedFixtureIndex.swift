@@ -29,10 +29,12 @@ let contractFixtureNames: [String] = [
     "answer.HelloReply.json",
     "answer.ImportOutcome.json",
     "answer.InstallEventList.json",
+    "answer.MachinesSnapshot.json",
     "answer.MaterializedAccount.json",
     "answer.MaterializedSecret.json",
     "answer.MaterializedSecretList.json",
     "answer.Overview.json",
+    "answer.PowerOutcome.json",
     "answer.ProjectInfo.json",
     "answer.ProjectInfoList.json",
     "answer.ProjectsSnapshot.json",
@@ -82,6 +84,7 @@ let contractFixtureNames: [String] = [
     "error.not_in_project.json",
     "error.not_interactive.json",
     "error.permission_denied.json",
+    "error.power_failed.json",
     "error.project_not_approved.json",
     "error.proof_limited.json",
     "error.proof_required.json",
@@ -110,6 +113,7 @@ let contractFixtureNames: [String] = [
     "event.claims.seized.json",
     "event.devices.changed.json",
     "event.devices.installed.json",
+    "event.machines.changed.json",
     "event.projects.changed.json",
     "event.queue.changed.json",
     "event.resync.json",
@@ -164,6 +168,9 @@ let contractFixtureNames: [String] = [
     "request.heavy.stop.json",
     "request.heavy.withdraw.json",
     "request.hello.json",
+    "request.machines.power.json",
+    "request.machines.refresh.json",
+    "request.machines.snapshot.json",
     "request.project.approve.json",
     "request.project.list.json",
     "request.project.resolve.json",
@@ -239,10 +246,12 @@ func reencodeContractFixture(_ name: String, _ data: Data) throws -> Data? {
     case "answer.HelloReply.json": try reencode(HelloReply.self, data)
     case "answer.ImportOutcome.json": try reencode(ImportOutcome.self, data)
     case "answer.InstallEventList.json": try reencode([InstallEvent].self, data)
+    case "answer.MachinesSnapshot.json": try reencode(MachinesSnapshot.self, data)
     case "answer.MaterializedAccount.json": try reencode(MaterializedAccount.self, data)
     case "answer.MaterializedSecret.json": try reencode(MaterializedSecret.self, data)
     case "answer.MaterializedSecretList.json": try reencode([MaterializedSecret].self, data)
     case "answer.Overview.json": try reencode(Overview.self, data)
+    case "answer.PowerOutcome.json": try reencode(PowerOutcome.self, data)
     case "answer.ProjectInfo.json": try reencode(ProjectInfo.self, data)
     case "answer.ProjectInfoList.json": try reencode([ProjectInfo].self, data)
     case "answer.ProjectsSnapshot.json": try reencode(ProjectsSnapshot.self, data)
@@ -292,6 +301,7 @@ func reencodeContractFixture(_ name: String, _ data: Data) throws -> Data? {
     case "error.not_in_project.json": try reencode(HostlerError.self, data)
     case "error.not_interactive.json": try reencode(HostlerError.self, data)
     case "error.permission_denied.json": try reencode(HostlerError.self, data)
+    case "error.power_failed.json": try reencode(HostlerError.self, data)
     case "error.project_not_approved.json": try reencode(HostlerError.self, data)
     case "error.proof_limited.json": try reencode(HostlerError.self, data)
     case "error.proof_required.json": try reencode(HostlerError.self, data)

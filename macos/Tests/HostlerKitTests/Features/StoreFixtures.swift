@@ -96,6 +96,26 @@ enum Mk {
                       lastSeenMs: now)
     }
 
+    static func machines(seq: UInt64, _ machines: [MachineView] = [], configured: Bool = true,
+                         configError: String? = nil) -> MachinesSnapshot {
+        MachinesSnapshot(configPath: "/home/u/hostler/machines.toml", configured: configured,
+                         configError: configError, intervalS: 60, machines: machines, atMs: now,
+                         asOfSeq: seq)
+    }
+
+    static func machine(_ name: String, state: MachineState = .online,
+                        actions: [PowerAction] = [.wake, .sleep, .shutdown, .reboot],
+                        alerts: [MachineAlert] = [], metrics: MachineMetrics? = nil,
+                        pending: PendingPower? = nil, lastPower: PowerRecord? = nil,
+                        lastSeenMs: Int64? = now, history: [MachineSample] = [],
+                        title: String? = nil, group: String? = nil,
+                        host: String? = nil) -> MachineView {
+        MachineView(name: name, title: title, group: group, host: host ?? name, os: .linux,
+                    alwaysOn: false, actions: actions, state: state, lastSeenMs: lastSeenMs,
+                    lastProbeMs: now, metrics: metrics, alerts: alerts, pending: pending,
+                    lastPower: lastPower, history: history)
+    }
+
     static func requests(seq: UInt64, secrets: [SecretRequestInfo] = [],
                          accounts: [AccountRequestInfo] = []) -> RequestsSnapshot {
         RequestsSnapshot(secrets: secrets, accounts: accounts, asOfSeq: seq)
@@ -114,7 +134,7 @@ enum Mk {
     }
 
     static func service(instance: String?) -> ServiceStatus {
-        ServiceStatus(serviceVersion: "0.0.4", contractVersion: 5, pid: 1, runningHeavy: 0,
+        ServiceStatus(serviceVersion: "0.0.4", contractVersion: 6, pid: 1, runningHeavy: 0,
                       waitingHeavy: 0, instance: instance)
     }
 
@@ -148,7 +168,7 @@ enum Mk {
         ResyncReads(
             overview: Overview(serviceVersion: "0.0.4", heavy: queue(seq: seq, capacity: capacity),
                                claims: claims(seq: seq), secrets: secrets(seq: seq)),
-            devices: devices(seq: seq), projects: projects(seq: seq),
+            devices: devices(seq: seq), projects: projects(seq: seq), machines: machines(seq: seq),
             requests: requests(seq: seq, secrets: secretRequests), service: service(instance: instance),
             queueHistory: queueHistory, claimHistory: claimHistory, installs: installs)
     }

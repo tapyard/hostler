@@ -136,16 +136,31 @@ struct QueueView: View {
 
     // MARK: The toolbar
 
+    /// The capacity's caption and value are their own texts: a toolbar hides a stepper's label,
+    /// and a bare stepper says nothing about what it changes (the owner, 2026-11-26).
     private var capacityStepper: some View {
-        Stepper(value: capacityBinding, in: QueueActions.capacityRange) {
-            Text("Capacity \(capacity)")
+        HStack(spacing: 6) {
+            Text("Tasks at once")
                 .font(.callout)
+                .foregroundStyle(.secondary)
+            Text("\(capacity)")
+                .font(.callout.weight(.semibold))
                 .monospacedDigit()
+                .frame(minWidth: 16)
+                .accessibilityIdentifier("queue.capacity.value")
+            Stepper("Tasks at once", value: capacityBinding, in: QueueActions.capacityRange)
+                .labelsHidden()
+                .accessibilityLabel("Heavy queue capacity")
+                .accessibilityValue("\(capacity) of 16")
+                .accessibilityIdentifier("queue.capacity")
         }
-        .help(CommandHelp.text(.setCapacity, capacity: capacity))
-        .accessibilityLabel("Heavy queue capacity")
-        .accessibilityValue("\(capacity) of 16")
-        .accessibilityIdentifier("queue.capacity")
+        .fixedSize()
+        .help(capacityHelp)
+    }
+
+    private var capacityHelp: String {
+        let command = CommandHelp.text(.setCapacity, capacity: capacity)
+        return String(localized: "How many heavy tasks may run at the same time; the others wait in line. \(command)")
     }
 
     private var capacity: Int {

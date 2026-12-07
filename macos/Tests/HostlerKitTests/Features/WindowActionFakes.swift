@@ -109,6 +109,11 @@ actor FakeWindowTransport: HostlerTransport {
         case .projectApprove(let ref):
             return encode(ProjectInfo(id: "p-1", name: ref.name, commonDir: ref.commonDir,
                                       approved: true, createdAtMs: 1))
+        case .machinesPower(let power):
+            return encode(PowerOutcome(machine: power.machine, action: power.action,
+                                       message: "sending \(power.action.rawValue) to \(power.machine)"))
+        case .machinesRefresh:
+            return encode(Mk.machines(seq: 1))
         default:
             throw .transport("the fake window service does not answer \(request.method.rawValue)")
         }
@@ -162,6 +167,8 @@ struct WindowFixture {
     }
 
     var projects: ProjectsActions { ProjectsActions(client: client) }
+
+    var machines: MachinesActions { MachinesActions(client: client) }
 
     /// The gate is asking: types `password` and submits it.
     func answer(_ password: String) async throws {

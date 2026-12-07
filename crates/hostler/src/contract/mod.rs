@@ -8,6 +8,7 @@ pub mod doctor;
 pub mod heavy;
 pub mod init;
 pub mod lifecycle;
+pub mod machines;
 pub mod methods;
 pub mod process;
 pub mod projects;
@@ -19,7 +20,7 @@ pub mod wire;
 
 use serde::{Deserialize, Serialize};
 
-pub const CONTRACT_VERSION: u32 = 5;
+pub const CONTRACT_VERSION: u32 = 6;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
@@ -81,6 +82,9 @@ pub enum ErrorCode {
     /// recovery `the task still runs; stop it from its terminal, or: hostler queue release <id>
     /// --force`.
     StopFailed,
+    /// P7: a power action could not be sent (the machine did not answer, or its command
+    /// failed). Recovery `hostler machines show <name>`.
+    PowerFailed,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -135,8 +139,8 @@ mod tests {
     }
 
     #[test]
-    fn contract_version_is_5() {
-        assert_eq!(CONTRACT_VERSION, 5);
+    fn contract_version_is_6() {
+        assert_eq!(CONTRACT_VERSION, 6);
     }
 
     /// P5 Task 1: every wire type is defined under `contract/` (Task 3's generator reads only

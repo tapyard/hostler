@@ -35,7 +35,7 @@ import HostlerKit
     }
 
     @Test func theMethodTableIsRusts() {
-        #expect(HostlerMethod.allCases.count == 76)
+        #expect(HostlerMethod.allCases.count == 79)
         #expect(HostlerMethod.secretsUnlock.spec.timeout == .milliseconds(120_000))
         #expect(HostlerMethod.devicesShow.spec.timeout == .milliseconds(10_000))
         #expect(HostlerMethod.queueSnapshot.spec.timeout == .seconds(5))

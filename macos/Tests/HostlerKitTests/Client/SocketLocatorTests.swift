@@ -43,9 +43,9 @@ import Testing
         let location = try SocketLocator.resolve(env: [:], homeDirectory: "/Users/someone",
                                                  euid: 501)
         #expect(location.home
-            == "/Users/someone/Library/Application Support/io.github.dzamataev.hostler")
+            == "/Users/someone/.hostler")
         #expect(location.socketPath
-            == "/Users/someone/Library/Application Support/io.github.dzamataev.hostler/hostler.sock")
+            == "/Users/someone/.hostler/hostler.sock")
         #expect(location.fromEnvironment == false)
         #expect(location.isFallback == false)
     }

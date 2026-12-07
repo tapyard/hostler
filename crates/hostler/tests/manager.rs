@@ -931,7 +931,7 @@ mod changes {
         use hostler::service::lifecycle::{AutoPurpose, StopRefusal};
 
         let home = Arc::new(Home::new());
-        let mut newer = service_speaking(&home, "6");
+        let mut newer = service_speaking(&home, "7");
         let fake = Arc::new(FakeRegistrar::new(home.clone()));
         let paths = home.default_paths();
         for state in [

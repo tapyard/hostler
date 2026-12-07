@@ -13,6 +13,7 @@ actor FakeServiceTransport: HostlerTransport {
     var lock: LockState = .unlocked
     var devices: [DeviceInfo] = []
     var projects: [ProjectView] = []
+    var machines: [MachineView] = []
     var secretRequests: [SecretRequestInfo] = []
     var queueHistory: [HeavyHistoryItem] = []
     var claimHistory: [ClaimHistoryItem] = []
@@ -58,6 +59,7 @@ actor FakeServiceTransport: HostlerTransport {
     }
     func devicesSnapshot() -> DevicesSnapshot { Mk.devices(seq: seq, devices) }
     func projectsSnapshot() -> ProjectsSnapshot { Mk.projects(seq: seq, projects) }
+    func machinesSnapshot() -> MachinesSnapshot { Mk.machines(seq: seq, machines) }
     func pendingSecrets() -> [SecretRequestInfo] {
         secretRequests.filter { $0.state == .pending }
             .sorted { ($0.createdAtMs, $0.id) > ($1.createdAtMs, $1.id) }
@@ -83,6 +85,8 @@ actor FakeServiceTransport: HostlerTransport {
             return encode(devicesSnapshot())
         case .projectsSnapshot:
             return encode(projectsSnapshot())
+        case .machinesSnapshot:
+            return encode(machinesSnapshot())
         case .requestsSnapshot:
             return encode(Mk.requests(seq: seq, secrets: pendingSecrets()))
         case .serviceStatus:

@@ -141,6 +141,8 @@ struct Shared {
     /// Never called under the claims or heavy lock (P3b): its calls are cache reads and short
     /// store writes; its tool calls run in its own lanes.
     devices: Arc<DevicesService>,
+    /// P7: machines; its own mutex, never held across ssh.
+    machines: Arc<crate::machines::service::MachinesService>,
     /// Every secrets job and its reply; a stop drains them before the vault is locked.
     jobs: TaskTracker,
     events: EventBus,
@@ -195,12 +197,15 @@ pub fn bind(socket: &SocketName) -> anyhow::Result<Listener> {
 /// finish (up to 30 s; past that the process exits holding the service lock), and locks the
 /// vault. Before returning, every connection task and the ticker are stopped, so nothing touches
 /// the store once the caller drops the lock.
+// One engine per argument, each built by `serve_locked`.
+#[allow(clippy::too_many_arguments)]
 pub async fn serve(
     listener: Listener,
     engine: HeavyEngine,
     claims: ClaimsEngine,
     secrets: SecretsEngine,
     devices: Arc<DevicesService>,
+    machines: Arc<crate::machines::service::MachinesService>,
     events: EventBus,
     shutdown: watch::Sender<bool>,
 ) -> anyhow::Result<()> {
@@ -213,6 +218,7 @@ pub async fn serve(
         claims: Mutex::new(claims),
         secrets: Arc::new(secrets),
         devices: devices.clone(),
+        machines: machines.clone(),
         jobs: TaskTracker::new(),
         events,
         contract_version: lifecycle::service_contract_version(),
@@ -247,6 +253,7 @@ pub async fn serve(
     }
 
     let poller = tokio::spawn(devices.clone().run_poller());
+    let machines_poller = tokio::spawn(machines.run_poller());
     let claims_feed = {
         let shared = shared.clone();
         tokio::spawn(async move {
@@ -339,6 +346,7 @@ pub async fn serve(
     claims_ticker.abort();
     let _ = tokio::time::timeout(CLAIMS_LOCK_BOUND, claims_ticker).await;
     poller.abort();
+    machines_poller.abort();
     claims_feed.abort();
     shared.jobs.close();
     let drained = shared.jobs.wait();
@@ -1240,6 +1248,13 @@ async fn handle_request(
                 heavy_stop(shared, &entry, &confirmation, conn.peer_pid).await,
             ),
         },
+        Request::MachinesSnapshot => {
+            response(id, Ok::<_, HostlerError>(shared.machines.snapshot()))
+        }
+        Request::MachinesRefresh { machine, wait } => {
+            response(id, shared.machines.refresh(machine, wait).await)
+        }
+        Request::MachinesPower(req) => response(id, shared.machines.power(req).await),
         versioned if handles_claims(&versioned) => claims_reply(id, versioned, shared).await,
         versioned if handles_devices(&versioned) => devices_reply(id, versioned, shared).await,
         Request::HeavyAcquire(req) => heavy_acquire(id, req, shared).await,
@@ -1893,6 +1908,10 @@ mod tests {
                 events.clone(),
             )
             .0,
+            machines: crate::machines::service::MachinesService::new(
+                dir.join("machines.toml"),
+                events.clone(),
+            ),
             jobs: TaskTracker::new(),
             events,
             contract_version: lifecycle::service_contract_version(),

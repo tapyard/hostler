@@ -37,6 +37,8 @@ import Testing
             NotificationRules.seized(seizure, id: "seizure:s9"),
             NotificationRules.requestsWaiting(1),
             NotificationRules.requestsWaiting(3),
+            NotificationRules.machineAlert(MachineAlertFact(machine: "box-\(m)", kind: .disk),
+                                           id: "machine-alert:box|disk"),
         ]
     }
 
@@ -59,9 +61,11 @@ import Testing
     @Test func idsAndTargetsStayForNavigation() {
         let notes = Self.everyNotification()
         #expect(notes.map(\.id) == ["device:d1", "secret-request:r1", "account-request:a1",
-                                    "stuck:h1", "seizure:s9", "requests-waiting", "requests-waiting"])
+                                    "stuck:h1", "seizure:s9", "requests-waiting", "requests-waiting",
+                                    "machine-alert:box|disk"])
         #expect(notes.map(\.target) == [.device(ResourceId(rawValue: "d1")), .popover, .popover,
-                                        .queue, .popover, .popover, .popover])
+                                        .queue, .popover, .popover, .popover,
+                                        .machine("box-\(Self.marker)")])
     }
 
     @Test func theTexts() {

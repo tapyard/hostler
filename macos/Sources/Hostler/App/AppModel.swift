@@ -156,12 +156,12 @@ final class AppModel: PanelLifecycle {
     }
 
     /// A notification's click (spec §9.4): requests open the popover; a device, the queue or
-    /// a seizure open the window's section.
+    /// a seizure open the window's section; a machine's alert opens Machines with it selected.
     func open(_ target: NotificationTarget) {
         switch target {
         case .popover:
             statusItem?.revealPanel()
-        case .device, .queue:
+        case .device, .queue, .machine:
             requestedSection = target
             if windowRaiser.hasEligibleWindows {
                 windowRaiser.raiseAll()

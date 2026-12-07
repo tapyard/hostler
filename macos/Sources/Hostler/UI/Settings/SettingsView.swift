@@ -18,6 +18,8 @@ struct SettingsView: View {
                     .accessibilityLabel(String(localized: "Notify when a heavy task looks stuck"))
                 Toggle(String(localized: "A device was taken over"), isOn: $notifier.settings.seizure)
                     .accessibilityLabel(String(localized: "Notify when a device is taken over"))
+                Toggle(String(localized: "A machine needs attention"), isOn: $notifier.settings.machineAlert)
+                    .accessibilityLabel(String(localized: "Notify when one of your machines raises an alert"))
                 if let text = model.notifier.permission.settingsText {
                     Text(text)
                         .font(.caption)

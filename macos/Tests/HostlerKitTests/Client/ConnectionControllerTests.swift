@@ -163,7 +163,7 @@ final class RecordingSink: ConnectionEventSink {
     @Test func aContractMismatchWaitsForRetryThenAsksServiceStatusFirst() async throws {
         let old = FakeSocketStream(respond: FakeService.standard(contract: 4))
         let stillOld = FakeSocketStream(respond: FakeService.standard(contract: 4))
-        let poll = FakeSocketStream(respond: FakeService.standard(contract: 5))
+        let poll = FakeSocketStream(respond: FakeService.standard())
         let upgraded = FakeSocketStream(respond: FakeService.standard(serviceVersion: "0.0.5"))
         let connector = FakeConnector([.stream(old), .stream(stillOld), .stream(poll),
                                        .stream(upgraded)])

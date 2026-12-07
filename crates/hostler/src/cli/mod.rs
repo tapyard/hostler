@@ -5,6 +5,7 @@ pub mod doctor;
 pub mod guide;
 pub mod hold;
 pub mod init;
+pub mod machines;
 pub mod output;
 pub mod project;
 pub mod queue;
@@ -89,6 +90,8 @@ enum Command {
     Init(init::InitArgs),
     /// Check hostler and this project; --fix applies the safe fixes.
     Doctor(doctor::DoctorArgs),
+    /// Your other computers (machines.toml): CPU, memory, disks; wake, sleep, shut down, reboot.
+    Machines(machines::MachinesArgs),
     /// Internal: the gate launcher of `run --heavy`.
     #[command(name = "__gate", hide = true)]
     Gate {
@@ -126,6 +129,7 @@ pub fn main() -> ExitCode {
         Command::Devices(args) => devices::main(args),
         Command::Init(args) => init::main(args),
         Command::Doctor(args) => doctor::main(args),
+        Command::Machines(args) => machines::main(args),
         Command::Gate { fd, job, command } => {
             std::process::exit(spawn::gate_main(fd, job.as_deref(), &command))
         }

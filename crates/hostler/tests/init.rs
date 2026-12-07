@@ -1503,7 +1503,7 @@ async fn never_installs_over_a_busy_unlocked_or_newer_service() {
 
     // Newer: this client never stops a newer service.
     let home = Arc::new(TestHome::new());
-    let newer = Service::start(&home, &[("HOSTLER_TEST_CONTRACT_VERSION", "6")]);
+    let newer = Service::start(&home, &[("HOSTLER_TEST_CONTRACT_VERSION", "7")]);
     let repo = checkout(Some("kmp"));
     let registrar = FakeRegistrar::new(home.clone(), RegistrationState::Absent);
     let socket = front_socket(&home);
@@ -1524,7 +1524,7 @@ async fn never_installs_over_a_busy_unlocked_or_newer_service() {
         "{report}"
     );
     assert_eq!(pid(&home), Some(newer.pid()), "the service was stopped");
-    assert_eq!(status_json(&home)["data"]["contract_version"], 6);
+    assert_eq!(status_json(&home)["data"]["contract_version"], 7);
     assert_eq!(registrar.registers(), 0);
     // A newer service is decided before any stop: no shutdown reaches it.
     assert!(proxy.shutdowns().is_empty(), "{:?}", proxy.methods());
@@ -1574,7 +1574,7 @@ async fn current_registration_mismatch_rows() {
         },
         Row {
             name: "newer contract",
-            vars: &[("HOSTLER_TEST_CONTRACT_VERSION", "6")],
+            vars: &[("HOSTLER_TEST_CONTRACT_VERSION", "7")],
             unlocked: false,
             busy: false,
             preview: "mismatch_kept",

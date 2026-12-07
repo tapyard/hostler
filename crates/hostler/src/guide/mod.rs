@@ -48,6 +48,12 @@ pub const TOPICS: &[Topic] = &[
         text: include_str!("screen.md"),
     },
     Topic {
+        name: "machines",
+        summary: "the person's other computers (machines.toml): CPU, memory, disks, alerts; wake, \
+                  sleep, shutdown and reboot over ssh",
+        text: include_str!("machines.md"),
+    },
+    Topic {
         name: "accounts",
         summary: "a project's test accounts: protected fields, environment variables and masking",
         text: include_str!("accounts.md"),

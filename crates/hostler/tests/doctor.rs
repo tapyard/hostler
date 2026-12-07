@@ -23,7 +23,7 @@ use hostler::service::manager::{Registrar, RegistrationState};
 use serde_json::{Value, json};
 
 const OLDER_CONTRACT: [(&str, &str); 1] = [("HOSTLER_TEST_CONTRACT_VERSION", "3")];
-const NEWER_CONTRACT: [(&str, &str); 1] = [("HOSTLER_TEST_CONTRACT_VERSION", "6")];
+const NEWER_CONTRACT: [(&str, &str); 1] = [("HOSTLER_TEST_CONTRACT_VERSION", "7")];
 const OLDER_BINARY: [(&str, &str); 1] = [("HOSTLER_TEST_SERVICE_VERSION", "0.0.1")];
 const NEWER_BINARY: [(&str, &str); 1] = [("HOSTLER_TEST_SERVICE_VERSION", "99.0.0")];
 

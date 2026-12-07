@@ -555,7 +555,7 @@ fn socket_vectors() -> String {
         "a".repeat(100 - "/h/".len() - "/hostler.sock".len())
     );
     let homes = [
-        "/Users/someone/Library/Application Support/io.github.dzamataev.hostler".to_owned(),
+        "/Users/someone/.hostler".to_owned(),
         "/tmp/hostler-home".to_owned(),
         at_limit.clone(),
         format!("{at_limit}b"),

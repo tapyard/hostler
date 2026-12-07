@@ -38,6 +38,7 @@ import UserNotifications
         off.request = false
         off.stuckTask = false
         off.seizure = false
+        off.machineAlert = false
         let center = FakeNotificationCenter(authorized: nil)
         let store = MemoryNotificationSettings(off)
         let notifier = UserNotifier(center: center, store: store)
@@ -112,7 +113,8 @@ import UserNotifications
     }
 
     @Test func theTargetSurvivesTheUserInfo() {
-        for target in [NotificationTarget.popover, .queue, .device(ResourceId(rawValue: "android:R5"))] {
+        for target in [NotificationTarget.popover, .queue, .device(ResourceId(rawValue: "android:R5")),
+                       .machine("desktop")] {
             #expect(NotificationTargetCoding.decode(NotificationTargetCoding.encode(target)) == target)
         }
         #expect(NotificationTargetCoding.decode("nonsense") == nil)

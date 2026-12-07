@@ -58,6 +58,12 @@ pub fn main(args: StatusArgs) -> ExitCode {
                 // A read; a failed second read leaves the claims resource lines as they were.
                 let devices = collect_devices().await.ok();
                 print_overview(&overview, devices.as_ref());
+                // P7: one line about the machines, when any are configured.
+                if let Ok(machines) = collect_machines().await
+                    && let Some(line) = crate::cli::machines::status_line(&machines)
+                {
+                    outln!("{line}");
+                }
                 if let Some(line) = local_workspace_line().await {
                     outln!("{line}");
                 }
@@ -84,6 +90,15 @@ async fn collect_devices() -> Result<DevicesSnapshot, HostlerError> {
     let paths = crate::client::resolve_paths()?;
     let mut client = Client::connect(&paths).await?;
     let value = client.call(Request::DevicesList { all: false }).await?;
+    serde_json::from_value(value)
+        .map_err(|e| internal(format!("unreadable answer from the service: {e}")))
+}
+
+/// P7: the machines for their status line. Never starts a service.
+async fn collect_machines() -> Result<crate::contract::machines::MachinesSnapshot, HostlerError> {
+    let paths = crate::client::resolve_paths()?;
+    let mut client = Client::connect(&paths).await?;
+    let value = client.call(Request::MachinesSnapshot).await?;
     serde_json::from_value(value)
         .map_err(|e| internal(format!("unreadable answer from the service: {e}")))
 }

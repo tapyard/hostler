@@ -1,0 +1,8 @@
+{
+  "id": 78,
+  "method": "machines.refresh",
+  "params": {
+    "machine": "vps1",
+    "wait": true
+  }
+}

@@ -263,7 +263,8 @@ async fn wait_for_answer(
                     | Event::ClaimsChanged(_)
                     | Event::ClaimsSeized(_)
                     | Event::DevicesChanged(_)
-                    | Event::DevicesInstalled(_),
+                    | Event::DevicesInstalled(_)
+                    | Event::MachinesChanged(_),
                 ) => false,
                 None => {
                     // The connection is gone: reconnect (inside `ask`) and re-send.

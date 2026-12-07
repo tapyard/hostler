@@ -29,7 +29,7 @@ import Testing
     static func environment(_ connector: Counter) -> ConnectionEnvironment {
         ConnectionEnvironment(
             location: .success(SocketLocator.location(home: "/tmp/hostler-app-model", euid: 501)),
-            defaultHome: "/Users/someone/Library/Application Support/io.github.dzamataev.hostler",
+            defaultHome: "/Users/someone/.hostler",
             euid: 501, connector: connector, registration: NoRegistration(),
             fileExists: { _ in false }, sleeper: NeverSleeps(), clientName: "hostler-app test")
     }

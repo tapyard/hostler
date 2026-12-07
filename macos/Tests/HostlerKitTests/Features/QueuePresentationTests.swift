@@ -12,16 +12,18 @@ import Testing
         QueueSnapshot(
             capacity: 2,
             running: [Mk.queueEntry("h-run", ticket: 1, state: .running,
-                                    command: "make test", grantedAt: now - 240_000),
+                                    command: "make test", enqueuedAt: now - 300_000,
+                                    grantedAt: now - 240_000),
                       Mk.queueEntry("h-stop", ticket: 2, state: .stopping, command: "pod install",
-                                    grantedAt: now - 60_000)],
+                                    enqueuedAt: now - 150_000, grantedAt: now - 60_000)],
             waiting: [Mk.queueEntry("h-w1", ticket: 3, state: .waiting, command: "gradle build",
                                     enqueuedAt: now - 120_000),
                       Mk.queueEntry("h-w2", ticket: 4, state: .waiting, command: "xcodebuild",
                                     enqueuedAt: now - 30_000)],
             foreignRunning: [Mk.queueEntry("ledger-1", ticket: 5, state: .running,
                                            command: "rn-looky deploy", kind: "deploy",
-                                           grantedAt: now - 30_000, source: .rnLookyLedger)],
+                                           enqueuedAt: now - 180_000, grantedAt: now - 30_000,
+                                           source: .rnLookyLedger)],
             asOfSeq: 9)
     }
 
@@ -59,15 +61,40 @@ import Testing
                       nowMs: self.now)
         }
         #expect(rows(.all).count == 8)
-        #expect(rows(.running).map(\.taskId) == ["h-run", "h-stop", "ledger-1"])
-        #expect(rows(.waiting).map(\.taskId) == ["h-w1", "h-w2"])
+        // Every filter lists its tasks newest-added first, whatever their phase.
+        #expect(rows(.running).map(\.taskId) == ["h-stop", "ledger-1", "h-run"])
+        #expect(rows(.waiting).map(\.taskId) == ["h-w2", "h-w1"])
         #expect(rows(.finished).map(\.taskId) == ["h-ok", "h-bad", "h-stopped"])
-        // All shows running (the service's order), then waiting by ticket, then the newest end.
+        // h-ok was added after h-run and finished while h-run still runs: it sits above it.
         #expect(rows(.all).map(\.taskId)
-            == ["h-run", "h-stop", "ledger-1", "h-w1", "h-w2", "h-ok", "h-bad", "h-stopped"])
+            == ["h-w2", "h-w1", "h-stop", "ledger-1", "h-ok", "h-run", "h-bad", "h-stopped"])
         #expect(rows(.running).allSatisfy { $0.phase == .running || $0.phase == .stopping })
         #expect(rows(.waiting).allSatisfy { $0.phase == .waiting })
         #expect(rows(.finished).allSatisfy { $0.phase == .finished })
+    }
+
+    /// The owner's case (2026-11-26): three worktrees asked within seconds; the first runs and
+    /// the other two wait. The newest is on top, the running one at the bottom.
+    @Test func theNewestTaskIsOnTopAndTheOldestAtTheBottom() {
+        let snapshot = QueueSnapshot(capacity: 1, running: [
+            Mk.queueEntry("q1", ticket: 10, state: .running, enqueuedAt: now - 9_000,
+                          grantedAt: now - 9_000),
+        ], waiting: [
+            Mk.queueEntry("q2", ticket: 11, state: .waiting, enqueuedAt: now - 7_000),
+            Mk.queueEntry("q3", ticket: 12, state: .waiting, enqueuedAt: now - 5_000),
+        ], foreignRunning: [], asOfSeq: 1)
+        let history = [Mk.historyItem("q0", finishedAt: now - 20_000)]
+        let rows = queueRows(queue: snapshot, history: history, nowMs: now)
+        #expect(rows.map(\.taskId) == ["q3", "q2", "q1", "q0"])
+        #expect(rows.map(\.positionText) == ["2 of 2", "1 of 2", nil, nil])
+    }
+
+    @Test func aTieInTimeGoesToTheLaterTicket() {
+        let snapshot = QueueSnapshot(capacity: 1, running: [], waiting: [
+            Mk.queueEntry("a", ticket: 1, state: .waiting, enqueuedAt: now - 1_000),
+            Mk.queueEntry("b", ticket: 2, state: .waiting, enqueuedAt: now - 1_000),
+        ], foreignRunning: [], asOfSeq: 1)
+        #expect(queueRows(queue: snapshot, history: [], nowMs: now).map(\.taskId) == ["b", "a"])
     }
 
     @Test func theRowsHaveDistinctIdsPerPhase() {
@@ -80,26 +107,28 @@ import Testing
 
     @Test func aWaitingRowCarriesItsPlaceInLineAndItsWait() throws {
         let waiting = queueRows(queue: queue(), history: [], filter: .waiting, nowMs: now)
-        let first = try #require(waiting.first)
+        let first = try #require(waiting.first { $0.taskId == "h-w1" })
+        let second = try #require(waiting.first { $0.taskId == "h-w2" })
         #expect(first.position == 1)
         #expect(first.of == 2)
         #expect(first.positionText == "1 of 2")
         #expect(first.timeText == "waiting 2 min")
         #expect(first.durationText == "2 min")
-        #expect(waiting[1].position == 2)
-        #expect(waiting[1].positionText == "2 of 2")
-        #expect(waiting[1].timeText == "waiting 30 s")
+        #expect(second.position == 2)
+        #expect(second.positionText == "2 of 2")
+        #expect(second.timeText == "waiting 30 s")
     }
 
     @Test func aRunningRowCountsFromItsGrant() throws {
         let running = queueRows(queue: queue(), history: [], filter: .running, nowMs: now)
-        let first = try #require(running.first)
+        let first = try #require(running.first { $0.taskId == "h-run" })
+        let stopping = try #require(running.first { $0.taskId == "h-stop" })
         #expect(first.timeText == "started 4 min ago")
         #expect(first.durationText == "4 min")
         #expect(first.position == nil)
         #expect(first.phase == .running)
-        #expect(running[1].phase == .stopping)
-        #expect(running[1].timeText == "started 1 min ago")
+        #expect(stopping.phase == .stopping)
+        #expect(stopping.timeText == "started 1 min ago")
     }
 
     @Test func aWaitUnderAMinuteReadsInSeconds() {
@@ -138,14 +167,14 @@ import Testing
         // rn-looky's task is shown, never stopped.
         #expect(rows.first { $0.taskId == "ledger-1" }?.canStop == false)
         #expect(rows.first { $0.taskId == "ledger-1" }?.isForeign == true)
-        #expect(rows.filter { $0.canWithdraw }.map(\.taskId) == ["h-w1", "h-w2"])
+        #expect(rows.filter { $0.canWithdraw }.map(\.taskId) == ["h-w2", "h-w1"])
         #expect(rows.first { $0.taskId == "h-ok" }?.canStop == false)
     }
 
     @Test func theWorkspaceChipUsesTheWorkspacesColor() throws {
         let workspaces = [Mk.workspace("w-1", project: "p-1", path: "/work/app")]
         let row = try #require(queueRows(queue: queue(), history: [], nowMs: now,
-                                         workspaces: workspaces).first)
+                                         workspaces: workspaces).first { $0.taskId == "h-run" })
         #expect(row.workspace?.name == "app")
         #expect(row.workspace?.color == WorkspaceColor(workspaceId: "w-1"))
         #expect(row.workspacePath == "/work/app")
@@ -162,7 +191,8 @@ import Testing
     }
 
     @Test func theRowCarriesEveryFieldTheDetailShows() throws {
-        let row = try #require(queueRows(queue: queue(), history: [], nowMs: now).first)
+        let row = try #require(queueRows(queue: queue(), history: [], nowMs: now)
+            .first { $0.taskId == "h-run" })
         #expect(row.taskId == "h-run")
         #expect(row.ticket == 1)
         #expect(row.kind == "build")
@@ -171,7 +201,7 @@ import Testing
         #expect(row.holderPid == Mk.pid.pid)
         #expect(row.source == .hostler)
         #expect(row.grantedAtMs == now - 240_000)
-        #expect(row.enqueuedAtMs == now - 60_000)
+        #expect(row.enqueuedAtMs == now - 300_000)
         #expect(row.finishedAtMs == nil)
         #expect(row.outcome == nil)
     }

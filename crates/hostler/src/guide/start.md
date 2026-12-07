@@ -80,6 +80,7 @@ and Codex's rule file.
 | `hostler guide holds` | holds, leases, waiting, takeover, workspaces |
 | `hostler guide devices` | phones, emulators and simulators |
 | `hostler guide screen` | this machine's desktop session |
+| `hostler guide machines` | the person's other computers: load, disks, power |
 | `hostler guide accounts` | a project's test accounts |
 | `hostler guide init` | setting a project up |
 | `hostler guide doctor` | the checks and the safe fixes |

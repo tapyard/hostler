@@ -222,14 +222,14 @@ final class FakePeer: @unchecked Sendable {
         try await send("{\"id\":\(Self.text(id)),\"error\":{\"code\":\"\(code)\",\"message\":\"\(message)\",\"details\":\(details),\"recovery\":\(recoveryText)}}")
     }
 
-    /// Reads the hello and answers it as a contract-5 service.
+    /// Reads the hello and answers it as a service of this app's contract.
     func acceptHello(serviceVersion: String = "0.0.4", instance: String = "run-1") async throws {
         let hello = try await nextFrame()
         guard hello["method"] == .string("hello") else {
             throw SocketError.failed("the first frame was not hello")
         }
         try await answer(hello["id"], result: """
-            {"contract_version":5,"service_version":"\(serviceVersion)","boot_id":"boot-1","instance":"\(instance)"}
+            {"contract_version":\(Contract.version),"service_version":"\(serviceVersion)","boot_id":"boot-1","instance":"\(instance)"}
             """)
     }
 

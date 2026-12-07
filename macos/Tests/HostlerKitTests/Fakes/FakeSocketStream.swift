@@ -53,9 +53,9 @@ final class FakeSocketStream: SocketStream, @unchecked Sendable {
 
 /// Scripted service answers.
 enum FakeService {
-    /// A contract-5 service: answers `hello` and `service.status`; any other method `null`.
+    /// A service of this app's contract: answers `hello` and `service.status`; any other method `null`.
     static func standard(serviceVersion: String = "0.0.4", instance: String = "run-1",
-                         contract: UInt32 = 5) -> FakeSocketStream.Responder {
+                         contract: UInt32 = Contract.version) -> FakeSocketStream.Responder {
         { frame in
             let id = FakePeer.text(frame["id"])
             switch frame["method"] {
@@ -64,7 +64,7 @@ enum FakeService {
                     return [mismatch(id: id, service: contract, serviceVersion: serviceVersion)]
                 }
                 return ["""
-                    {"id":\(id),"result":{"contract_version":5,"service_version":"\(serviceVersion)","boot_id":"b","instance":"\(instance)"}}
+                    {"id":\(id),"result":{"contract_version":\(contract),"service_version":"\(serviceVersion)","boot_id":"b","instance":"\(instance)"}}
                     """]
             case .string("service.status")?:
                 return ["""

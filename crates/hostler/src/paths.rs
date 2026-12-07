@@ -17,6 +17,8 @@ pub struct Paths {
     pub kdbx: PathBuf,
     /// Per-run directories of `hostler run --secret-file` (P2).
     pub runs: PathBuf,
+    /// The machines configuration (P7).
+    pub machines: PathBuf,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -47,11 +49,11 @@ fn chosen_home(
 }
 
 impl Paths {
-    /// The per-user data directory, ignoring `HOSTLER_HOME`.
+    /// `~/.hostler` on every system (owner, 2026-12-07: one visible folder, like `~/.ssh` and
+    /// `~/.cargo`), ignoring `HOSTLER_HOME`.
     pub fn default_home() -> anyhow::Result<PathBuf> {
-        let dirs = directories::ProjectDirs::from("io.github", "dzamataev", "hostler")
-            .context("no data directory for the current user")?;
-        Ok(dirs.data_dir().to_path_buf())
+        let dirs = directories::BaseDirs::new().context("no home folder for the current user")?;
+        Ok(dirs.home_dir().join(".hostler"))
     }
 
     /// `HOSTLER_HOME` or the OS default, then `ensure_dirs`.
@@ -78,6 +80,7 @@ impl Paths {
             socket: socket_name(&home),
             kdbx: home.join("hostler.kdbx"),
             runs: home.join("runs"),
+            machines: home.join("machines.toml"),
             custom_home,
             home,
         }

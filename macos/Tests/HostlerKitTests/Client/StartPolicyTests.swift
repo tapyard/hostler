@@ -38,13 +38,13 @@ import Testing
         // A long user folder: the default home's socket is the /tmp fallback, whose hash is
         // over the spelling. A trailing slash names the same folder but another socket, so
         // the registered service would never be found there.
-        let user = "/Users/" + String(repeating: "u", count: 60)
+        let user = "/Users/" + String(repeating: "u", count: 80)
         let defaultHome = SocketLocator.defaultHome(homeDirectory: user)
         let slashed = SocketLocator.location(home: defaultHome + "/", euid: 501)
         #expect(slashed.isFallback)
         let offer = startOffer(home: slashed, defaultHome: defaultHome,
                                registration: Self.registered, euid: 501, fileExists: { _ in true })
-        #expect(offer == .typeCommand("HOSTLER_HOME='\(defaultHome)/' hostler service run"))
+        #expect(offer == .typeCommand("HOSTLER_HOME=\(defaultHome)/ hostler service run"))
     }
 
     @Test func aRegistrationWithAnEnvironmentOffersInstall() throws {

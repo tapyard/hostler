@@ -40,11 +40,24 @@ enum WindowIcon: String, CaseIterable, Sendable {
     case note = "note.text"
     case stop = "stop.circle"
     case link = "link"
+    case machines = "desktopcomputer"
+    case server = "server.rack"
+    case pc = "pc"
+    case laptop = "laptopcomputer"
 
     var image: Image { Image(systemName: rawValue) }
 }
 
 extension WindowIcon {
+    /// A machine's icon by OS: a server for Linux, a PC for Windows, a Mac for macOS.
+    static func machine(_ os: MachineOs) -> WindowIcon {
+        switch os {
+        case .linux: .server
+        case .windows: .pc
+        case .macos: .machines
+        }
+    }
+
     /// A device's icon by kind (and platform, where a phone and a pad read differently).
     static func device(_ info: DeviceInfo) -> WindowIcon {
         switch info.kind {

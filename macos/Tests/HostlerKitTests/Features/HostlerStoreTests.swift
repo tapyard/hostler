@@ -64,6 +64,7 @@ actor HeldSleeper {
             $0.lock = .locked
             $0.devices = [device]
             $0.projects = [project]
+            $0.machines = [Mk.machine("desktop")]
             $0.secretRequests = [Mk.secretRequest("r1")]
             $0.queueHistory = [Mk.finished("h0", ranMs: 1000, finishedAt: Mk.now - 10)]
             $0.claimHistory = [Mk.claimEnd("c0")]
@@ -77,6 +78,7 @@ actor HeldSleeper {
         #expect(model.secrets == Mk.secrets(seq: 40, state: .locked, pending: 1))
         #expect(model.devices == Mk.devices(seq: 40, [device]))
         #expect(model.projects == Mk.projects(seq: 40, [project]))
+        #expect(model.machines == Mk.machines(seq: 40, [Mk.machine("desktop")]))
         #expect(model.secretRequests == [Mk.secretRequest("r1")])
         #expect(model.service == Mk.service(instance: "A"))
         #expect(model.queueHistory == [Mk.finished("h0", ranMs: 1000, finishedAt: Mk.now - 10)])
@@ -90,9 +92,10 @@ actor HeldSleeper {
         // Exactly the plan's reads, each once.
         let dayAgo = Mk.now - 24 * 3600 * 1000
         let calls = await fake.calls
-        #expect(calls.count == 8)
+        #expect(calls.count == 9)
         for request in [
-            Request.statusOverview, .devicesList(all: true), .projectsSnapshot, .requestsSnapshot,
+            Request.statusOverview, .devicesList(all: true), .projectsSnapshot, .machinesSnapshot,
+            .requestsSnapshot,
             .serviceStatus, .queueHistory(HistoryQuery(sinceMs: nil, limit: 200)),
             .claimsHistory(HistoryQuery(sinceMs: dayAgo, limit: 500)),
             .devicesInstalls(device: nil, query: HistoryQuery(sinceMs: dayAgo, limit: 500)),
@@ -108,6 +111,7 @@ actor HeldSleeper {
         await push(store) { .secretsLockChanged(Mk.secrets(seq: $0, state: .locked)) }
         await push(store) { .devicesChanged(Mk.devices(seq: $0, [Mk.device("d1")])) }
         await push(store) { .projectsChanged(Mk.projects(seq: $0, [Mk.project("p1")])) }
+        await push(store) { .machinesChanged(Mk.machines(seq: $0, [Mk.machine("m1")])) }
         await push(store) { _ in .secretsRequestChanged(Mk.secretRequest("r1")) }
         await push(store) { _ in .accountsRequestChanged(Mk.accountRequest("a1")) }
         await push(store) { _ in .secretsRequestChanged(Mk.secretRequest("r1", state: .declined)) }
@@ -121,6 +125,7 @@ actor HeldSleeper {
         #expect(model.secrets == Mk.secrets(seq: 3, state: .locked))
         #expect(model.devices == Mk.devices(seq: 4, [Mk.device("d1")]))
         #expect(model.projects == Mk.projects(seq: 5, [Mk.project("p1")]))
+        #expect(model.machines == Mk.machines(seq: 6, [Mk.machine("m1")]))
         #expect(model.secretRequests == [Mk.secretRequest("r1", state: .declined)])
         #expect(model.accountRequests == [Mk.accountRequest("a1")])
         #expect(model.seizures == [Mk.seizure("s1")])
@@ -189,7 +194,7 @@ actor HeldSleeper {
         await fake.holdReads()
         let store = makeStore()
         store.connected(instance: "A", connection: 1)
-        try await storeSoon("the first reads") { await fake.heldCount == 8 }
+        try await storeSoon("the first reads") { await fake.heldCount == 9 }
 
         var largest = 0
         for index in 0..<20_000 {
@@ -220,7 +225,7 @@ actor HeldSleeper {
         #expect(largest == EventHold.maxEntries)
         #expect(store.machine.abandonedTotal == 1)
         // The restarted resync's reads are held too.
-        try await storeSoon("the second reads") { await fake.heldCount == 16 }
+        try await storeSoon("the second reads") { await fake.heldCount == 18 }
         #expect(!store.isLive)
 
         await fake.release()
@@ -234,10 +239,11 @@ actor HeldSleeper {
         #expect(model.secrets == (await fake.secretsStatus()))
         #expect(model.devices == (await fake.devicesSnapshot()))
         #expect(model.projects == (await fake.projectsSnapshot()))
+        #expect(model.machines == (await fake.machinesSnapshot()))
         #expect(model.secretRequests == (await fake.pendingSecrets()))
         #expect(model.installs == Array((await fake.installs).prefix(500)))
         #expect(model.seqs == Dictionary(uniqueKeysWithValues: SnapshotKind.allCases.map { ($0, seq) }))
-        // Two resyncs were read (8 reads each); the first one's answers were dropped.
+        // Two resyncs were read (9 reads each); the first one's answers were dropped.
         #expect(await fake.callCount(.statusOverview) == 2)
     }
 
@@ -270,7 +276,7 @@ actor HeldSleeper {
         await fake.holdReads()
         let store = makeStore()
         store.connected(instance: "A", connection: 1)
-        try await storeSoon("the first reads") { await fake.heldCount == 8 }
+        try await storeSoon("the first reads") { await fake.heldCount == 9 }
         await push(store) { .queueChanged(Mk.queue(seq: $0, capacity: 7)) }
 
         // The service restarts: a new instance numbers from 1 again.
@@ -278,7 +284,7 @@ actor HeldSleeper {
         store.dropped(connection: 1)
         store.connected(instance: "B", connection: 2)
         #expect(store.model.seqs.isEmpty)
-        try await storeSoon("the second reads") { await fake.heldCount == 16 }
+        try await storeSoon("the second reads") { await fake.heldCount == 18 }
         await fake.release()
         try await storeSoon("live") { store.isLive }
         await store.settle()

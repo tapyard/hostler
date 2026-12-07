@@ -145,9 +145,10 @@ public struct QueueRow: Identifiable, Equatable, Sendable {
 
 // MARK: - The rows
 
-/// Every row of the queue's list, filtered (pure; `nowMs` is the caller's clock). Running tasks
-/// keep the service's order, waiting ones are ordered by ticket, and finished ones are newest
-/// first. All three groups are shown together under `all`, in that order.
+/// Every row of the queue's list, filtered (pure; `nowMs` is the caller's clock). Every filter
+/// lists its tasks in the order they were added, newest at the top and oldest at the bottom,
+/// whatever their phase: a task that waits never sits under one added before it. A waiting
+/// row still carries its place in line ("2 of 3").
 public func queueRows(queue: QueueSnapshot?, history: [HeavyHistoryItem],
                       filter: QueueFilter = .all, nowMs: Int64,
                       workspaces: [WorkspaceInfo] = []) -> [QueueRow] {
@@ -166,14 +167,11 @@ public func queueRows(queue: QueueSnapshot?, history: [HeavyHistoryItem],
         waiting.timeText = String(localized: "waiting \(Span.duration(nowMs - entry.enqueuedAtMs))")
         return waiting
     }
-    let finishedRows = history
-        .sorted { a, b in
-            a.finishedAtMs == b.finishedAtMs
-                ? (a.ticket, a.id) > (b.ticket, b.id) : a.finishedAtMs > b.finishedAtMs
-        }
-        .map { item in finishedRow(item, workspaces: workspaces, nowMs: nowMs) }
+    let finishedRows = history.map { item in
+        finishedRow(item, workspaces: workspaces, nowMs: nowMs)
+    }
 
-    return (runningRows + waitingRows + finishedRows).filter { row in
+    return (runningRows + waitingRows + finishedRows).sorted(by: addedLater).filter { row in
         switch filter {
         case .all: true
         case .running: row.phase == .running || row.phase == .stopping
@@ -181,6 +179,12 @@ public func queueRows(queue: QueueSnapshot?, history: [HeavyHistoryItem],
         case .finished: row.phase == .finished
         }
     }
+}
+
+/// The list's order: the task added later comes first; a tie goes to the higher ticket, then the
+/// id, so the order never flickers between two snapshots.
+private func addedLater(_ a: QueueRow, _ b: QueueRow) -> Bool {
+    (a.enqueuedAtMs, a.ticket, a.id) > (b.enqueuedAtMs, b.ticket, b.id)
 }
 
 /// The counts the segments show, over every row (not the filtered ones).

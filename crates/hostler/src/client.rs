@@ -1067,7 +1067,18 @@ fn service_keeps(name: &std::ffi::OsStr) -> bool {
         "ADB_SERVER_SOCKET",
     ];
     #[cfg(unix)]
-    const KEPT: &[&str] = &["PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "TMPDIR"];
+    // SSH_AUTH_SOCK (P7): the agent socket's path, so a self-started service reaches machines
+    // whose ssh key lives in the agent.
+    const KEPT: &[&str] = &[
+        "PATH",
+        "HOME",
+        "USER",
+        "LOGNAME",
+        "SHELL",
+        "LANG",
+        "TMPDIR",
+        "SSH_AUTH_SOCK",
+    ];
     #[cfg(unix)]
     const PREFIXES: &[&str] = &["LC_", "XDG_"];
     #[cfg(windows)]

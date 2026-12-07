@@ -278,6 +278,7 @@ public final class HostlerStore {
         async let overview = client.statusOverview()
         async let devices = client.devicesList(all: true)
         async let projects = client.projectsSnapshot()
+        async let machines = client.machinesSnapshot()
         async let requests = client.requestsSnapshot()
         async let service = client.serviceStatus()
         async let queueHistory = client.queueHistory(HistoryQuery(sinceMs: nil, limit: 200))
@@ -286,7 +287,8 @@ public final class HostlerStore {
                                                     query: HistoryQuery(sinceMs: dayAgoMs, limit: 500))
         do {
             return try await ResyncReads(
-                overview: overview, devices: devices, projects: projects, requests: requests,
+                overview: overview, devices: devices, projects: projects, machines: machines,
+                requests: requests,
                 service: service, queueHistory: queueHistory, claimHistory: claimHistory,
                 installs: installs)
         } catch let error as HostlerCallError {
@@ -329,7 +331,7 @@ public final class HostlerStore {
         case .claimsSeized(let record):
             // A seizure of hostler's own claims notifies from its history rows (R1-2).
             if record.fromKind != .foreign { requestHistories(queue: false, claims: true) }
-        case .devicesChanged, .devicesInstalled, .accountsRequestChanged, .resync:
+        case .devicesChanged, .devicesInstalled, .accountsRequestChanged, .machinesChanged, .resync:
             break
         }
         evaluateNotifications()

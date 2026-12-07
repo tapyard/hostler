@@ -1,0 +1,80 @@
+{
+  "as_of_seq": 7,
+  "at_ms": 1700000000000,
+  "config_error": null,
+  "config_path": "/home/u/.hostler/machines.toml",
+  "configured": true,
+  "interval_s": 60,
+  "machines": [
+    {
+      "actions": [
+        "shutdown",
+        "reboot"
+      ],
+      "alerts": [
+        {
+          "kind": "disk",
+          "message": "/ is 91% full (0.9 GB free)"
+        }
+      ],
+      "always_on": true,
+      "group": "vps",
+      "history": [
+        {
+          "at_ms": 1700000000000,
+          "cpu_percent": 3,
+          "disk_busy_percent": 1,
+          "disk_percent": 63,
+          "memory_percent": 54,
+          "online": true
+        }
+      ],
+      "host": "vps1",
+      "last_power": {
+        "action": "reboot",
+        "at_ms": 1699999000000,
+        "message": "back after 41 s",
+        "result": "done"
+      },
+      "last_probe_ms": 1700000000000,
+      "last_seen_ms": 1700000000000,
+      "metrics": {
+        "cpu_percent": 3,
+        "cpus": 1,
+        "disk_busy_percent": 1,
+        "disk_read_bps": 8192,
+        "disk_write_bps": 0,
+        "disks": [
+          {
+            "free_bytes": 3700011008,
+            "mount": "/",
+            "total_bytes": 10477203456,
+            "used_percent": 63
+          }
+        ],
+        "hostname": "vps1",
+        "load_x100": [
+          39,
+          17,
+          6
+        ],
+        "memory_available_bytes": 466685952,
+        "memory_percent": 54,
+        "memory_total_bytes": 1003831296,
+        "os_name": "Ubuntu 22.04.5 LTS",
+        "swap_total_bytes": 1073737728,
+        "swap_used_bytes": 92798976,
+        "uptime_s": 7717950
+      },
+      "name": "vps1",
+      "os": "linux",
+      "pending": {
+        "action": "reboot",
+        "since_ms": 1699999990000
+      },
+      "probe_error": null,
+      "state": "online",
+      "title": "VPS in Amsterdam"
+    }
+  ]
+}

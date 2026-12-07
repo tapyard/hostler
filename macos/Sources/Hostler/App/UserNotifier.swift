@@ -255,6 +255,7 @@ enum NotificationTargetCoding {
         case .popover: "popover"
         case .queue: "queue"
         case .device(let id): "device:\(id.rawValue)"
+        case .machine(let name): "machine:\(name)"
         }
     }
 
@@ -263,6 +264,9 @@ enum NotificationTargetCoding {
         case "popover": return .popover
         case "queue": return .queue
         default:
+            if text.hasPrefix("machine:") {
+                return .machine(String(text.dropFirst("machine:".count)))
+            }
             guard text.hasPrefix("device:") else { return nil }
             return .device(ResourceId(rawValue: String(text.dropFirst("device:".count))))
         }

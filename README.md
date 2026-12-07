@@ -5,8 +5,8 @@ compete for things it has only one of — CPU during a native build, a test phon
 test account. hostler hands those resources out in turn instead of letting the agents race.
 
 **Status: pre-release.** The machine-wide heavy queue, per-project secrets, claims on the screen,
-test accounts and devices (Android everywhere, iOS on macOS) are implemented, and the macOS app
-is here. Its signature is ad-hoc for now.
+test accounts and devices (Android everywhere, iOS on macOS), the person's other machines, and
+the macOS app are here. Its signature is ad-hoc for now.
 
 ## Install from source
 
@@ -106,7 +106,7 @@ uses --force only with the operator's explicit permission.
 
 ## Secrets
 
-Each project's secrets live in one KeePass database in hostler's state directory. Values are
+Each project's secrets live in one KeePass database in hostler's state directory, `~/.hostler`. Values are
 injected by name and never pass through a command line or hostler's output.
 
 ```sh
@@ -220,6 +220,27 @@ hostler takeover closes the holder's sessions; the device alias is the `--confir
 `hostler guide devices` covers onboarding, telemetry, installs, the two agent-device shapes, the
 freshness gate after a claim ends, and the person-only `devices forget-sessions` escape when
 agent-device cannot be read. `hostler status` shows the registered devices and a count of new ones.
+
+## Machines
+
+hostler also watches the person's other computers — servers, desktops, the other Macs — over
+`ssh`, and powers them. They are listed in `~/.hostler/machines.toml`:
+
+```sh
+mkdir -p ~/.hostler && hostler machines config --example > ~/.hostler/machines.toml
+hostler machines                      # state, CPU, memory, the fullest disk, disk load, alerts
+hostler machines show desktop         # every disk, swap, load, the last power action, history
+hostler machines wake desktop --wait  # a magic packet, or etherwake on a router over ssh
+hostler machines sleep desktop
+hostler machines reboot vps1 --wait
+hostler machines shutdown desktop
+```
+
+The service reads each machine on an interval (Linux, macOS and Windows; the key must work in
+`BatchMode`), keeps an hour of history and raises alerts on full disks, memory and CPU, and on an
+always-on server that stops answering. A machine hostler cannot wake again needs `--force` to
+sleep or shut down. An agent uses --force only with the operator's explicit permission. The app
+has a Machines section. `hostler guide machines` has the file's format and the power commands.
 
 ## Service
 

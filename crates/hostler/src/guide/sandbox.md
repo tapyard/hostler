@@ -14,9 +14,8 @@ commands are only clients of it.
 
 The socket path depends on the OS; `hostler service status` prints the one in use:
 
-- macOS: `~/Library/Application Support/io.github.dzamataev.hostler/hostler.sock`
-- Linux: `~/.local/share/hostler/hostler.sock`
-- with a long home path: `/tmp/hostler-<uid>-<hash>/hostler.sock`
+- macOS and Linux: `~/.hostler/hostler.sock`
+- with a long home path (`HOSTLER_HOME` deep in a folder): `/tmp/hostler-<uid>-<hash>/hostler.sock`
 - Windows: the named pipe `\\.\pipe\hostler-<user>-<hash>`
 
 ## What a denial looks like
@@ -40,7 +39,7 @@ everything else:
   "sandbox": {
     "network": {
       "allowUnixSockets": [
-        "/Users/you/Library/Application Support/io.github.dzamataev.hostler/hostler.sock"
+        "/Users/you/.hostler/hostler.sock"
       ]
     }
   }

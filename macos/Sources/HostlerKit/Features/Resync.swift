@@ -9,7 +9,7 @@ import Foundation
 
 /// What a snapshot answers for, each with its own `as_of_seq` (spec §6.2).
 public enum SnapshotKind: String, CaseIterable, Sendable, Hashable {
-    case queue, claims, secrets, devices, projects
+    case queue, claims, secrets, devices, projects, machines
     /// The pending-requests snapshot; request events (per id) are compared with it.
     case requests
 }
@@ -22,6 +22,8 @@ public struct StoreModel: Equatable, Sendable {
     public var secrets: SecretsStatus?
     public var devices: DevicesSnapshot?
     public var projects: ProjectsSnapshot?
+    /// The person's other computers (`machines.snapshot`, P7).
+    public var machines: MachinesSnapshot?
     /// Every secret request seen, newest first (`state` says which are pending).
     public var secretRequests: [SecretRequestInfo] = []
     /// Every account request seen, newest first.
@@ -103,6 +105,7 @@ enum HoldKey: Hashable {
         case .secretsLockChanged: self = .snapshot(.secrets)
         case .devicesChanged: self = .snapshot(.devices)
         case .projectsChanged: self = .snapshot(.projects)
+        case .machinesChanged: self = .snapshot(.machines)
         case .secretsRequestChanged(let info): self = .secretRequest(info.id)
         case .accountsRequestChanged(let info): self = .accountRequest(info.id)
         case .claimsSeized, .devicesInstalled: self = .record(held.seq)
@@ -156,6 +159,7 @@ public struct ResyncReads: Equatable, Sendable {
     public var overview: Overview
     public var devices: DevicesSnapshot
     public var projects: ProjectsSnapshot
+    public var machines: MachinesSnapshot
     public var requests: RequestsSnapshot
     public var service: ServiceStatus
     public var queueHistory: [HeavyHistoryItem]
@@ -163,12 +167,13 @@ public struct ResyncReads: Equatable, Sendable {
     public var installs: [InstallEvent]
 
     public init(overview: Overview, devices: DevicesSnapshot, projects: ProjectsSnapshot,
-                requests: RequestsSnapshot, service: ServiceStatus,
+                machines: MachinesSnapshot, requests: RequestsSnapshot, service: ServiceStatus,
                 queueHistory: [HeavyHistoryItem], claimHistory: [ClaimHistoryItem],
                 installs: [InstallEvent]) {
         self.overview = overview
         self.devices = devices
         self.projects = projects
+        self.machines = machines
         self.requests = requests
         self.service = service
         self.queueHistory = queueHistory
@@ -193,6 +198,7 @@ public enum Resync {
         next.secrets = reads.overview.secrets
         next.devices = reads.devices
         next.projects = reads.projects
+        next.machines = reads.machines
         next.secretRequests = sortedRequests(reads.requests.secrets)
         next.accountRequests = sortedRequests(reads.requests.accounts)
         next.seqs = [
@@ -201,6 +207,7 @@ public enum Resync {
             .secrets: reads.overview.secrets.asOfSeq,
             .devices: reads.devices.asOfSeq,
             .projects: reads.projects.asOfSeq,
+            .machines: reads.machines.asOfSeq,
             .requests: reads.requests.asOfSeq,
         ]
         next.queueHistory = reads.queueHistory
@@ -240,6 +247,10 @@ public enum Resync {
             guard newer(seq, than: .projects, in: model) else { return false }
             model.projects = snapshot
             model.seqs[.projects] = seq
+        case .machinesChanged(let snapshot):
+            guard newer(seq, than: .machines, in: model) else { return false }
+            model.machines = snapshot
+            model.seqs[.machines] = seq
         case .secretsRequestChanged(let info):
             guard newer(seq, than: .requests, in: model) else { return false }
             model.secretRequests = upsert(info, into: model.secretRequests)

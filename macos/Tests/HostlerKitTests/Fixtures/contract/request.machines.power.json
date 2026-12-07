@@ -1,0 +1,10 @@
+{
+  "id": 79,
+  "method": "machines.power",
+  "params": {
+    "action": "reboot",
+    "background": true,
+    "force": false,
+    "machine": "vps1"
+  }
+}

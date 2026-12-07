@@ -36,6 +36,7 @@ import Testing
         // Every other kind stays at its snapshot.
         #expect(newer.model.seqs[.claims] == 12)
         #expect(newer.model.seqs[.devices] == 12)
+        #expect(newer.model.seqs[.machines] == 12)
     }
 
     @Test func aHeldRequestEventNewerThanTheRequestsSnapshotUpdatesItAndAnOlderOneIsDropped() {
@@ -119,6 +120,33 @@ import Testing
         #expect(machine.model.seqs[.devices] == 20)
     }
 
+    @Test func machinesFollowTheirOwnAsOfSeqAtTheCutoverAndLive() {
+        // Held: one at the snapshot's seq (dropped), then two newer ones that fold into one.
+        var machine = reading()
+        _ = machine.handle(.event(Mk.held(12, .machinesChanged(Mk.machines(seq: 12, [Mk.machine("old")])))))
+        _ = machine.handle(.event(Mk.held(14, .machinesChanged(Mk.machines(seq: 14, [Mk.machine("a")])))))
+        _ = machine.handle(.event(Mk.held(15, .machinesChanged(Mk.machines(seq: 15, [Mk.machine("b")])))))
+        #expect(machine.hold.count == 1)
+        _ = machine.handle(.readsSucceeded(generation: 1, Mk.reads(seq: 12)))
+        #expect(machine.model.machines == Mk.machines(seq: 15, [Mk.machine("b")]))
+        #expect(machine.model.seqs[.machines] == 15)
+        #expect(machine.model.seqs[.devices] == 12)
+
+        // Live: an older event is ignored, a newer one replaces the snapshot.
+        _ = machine.handle(.event(Mk.held(13, .machinesChanged(Mk.machines(seq: 13)))))
+        #expect(!machine.lastEventApplied)
+        #expect(machine.model.machines == Mk.machines(seq: 15, [Mk.machine("b")]))
+        _ = machine.handle(.event(Mk.held(16, .machinesChanged(Mk.machines(seq: 16, configured: false)))))
+        #expect(machine.lastEventApplied)
+        #expect(machine.model.machines == Mk.machines(seq: 16, configured: false))
+        #expect(machine.model.seqs[.machines] == 16)
+
+        // Without a newer held event the read snapshot stands.
+        var plain = reading()
+        _ = plain.handle(.readsSucceeded(generation: 1, Mk.reads(seq: 12)))
+        #expect(plain.model.machines == Mk.machines(seq: 12))
+    }
+
     @Test func liveEventsReplaceUpsertAndAppend() {
         var machine = live(seq: 12)
         _ = machine.handle(.event(Mk.held(13, .claimsChanged(Mk.claims(seq: 13, [Mk.state("screen")])))))
@@ -134,7 +162,7 @@ import Testing
         #expect(machine.model.secretRequests == [Mk.secretRequest("r1", state: .stored)])
         #expect(machine.model.installs == [Mk.install("i1")])
         #expect(machine.model.seqs == [.queue: 12, .claims: 13, .secrets: 14, .devices: 12,
-                                       .projects: 15, .requests: 12])
+                                       .projects: 15, .machines: 12, .requests: 12])
     }
 
     // MARK: Instances and connections
@@ -427,6 +455,7 @@ struct FloodService {
         #expect(model.secrets == reads.overview.secrets)
         #expect(model.devices == reads.devices)
         #expect(model.projects == reads.projects)
+        #expect(model.machines == reads.machines)
         #expect(model.secretRequests == reads.requests.secrets)
         #expect(model.installs == reads.installs)
         #expect(model.seqs == Dictionary(uniqueKeysWithValues: SnapshotKind.allCases.map { ($0, seq) }))

@@ -1,0 +1,5 @@
+{
+  "action": "reboot",
+  "machine": "vps1",
+  "message": "reboot sent to vps1"
+}

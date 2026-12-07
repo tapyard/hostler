@@ -1,0 +1,9 @@
+{
+  "code": "power_failed",
+  "details": {
+    "action": "reboot",
+    "machine": "vps1"
+  },
+  "message": "reboot vps1: could not reach the machine: it did not answer in time",
+  "recovery": "hostler machines show vps1"
+}

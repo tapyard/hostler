@@ -490,6 +490,8 @@ pub fn answer(answer: Answer) -> AnswerSample {
             accounts: vec![account_request_info()],
             as_of_seq: 15,
         }),
+        A::MachinesSnapshot => one(crate::contract::machines::fixtures::snapshot()),
+        A::PowerOutcome => one(crate::contract::machines::fixtures::power_outcome()),
     }
 }
 
@@ -580,6 +582,12 @@ pub fn error(code: ErrorCode) -> HostlerError {
         E::ProofRequired => crate::contract::secrets::errors::proof_required(),
         E::ProofLimited => crate::contract::secrets::errors::proof_limited(4_000),
         E::StopFailed => crate::contract::heavy::errors::stop_failed("h1", &[42, 43]),
+        E::PowerFailed => HostlerError {
+            code,
+            message: "reboot vps1: could not reach the machine: it did not answer in time".into(),
+            details: json!({ "machine": "vps1", "action": "reboot" }),
+            recovery: Some("hostler machines show vps1".into()),
+        },
     }
 }
 

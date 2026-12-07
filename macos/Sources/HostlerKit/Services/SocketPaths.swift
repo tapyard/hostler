@@ -21,16 +21,15 @@ public struct SocketLocation: Sendable, Equatable {
     }
 }
 
-/// `paths.rs` in Swift: `HOSTLER_HOME` (absolute only) or the per-user data directory, and
+/// `paths.rs` in Swift: `HOSTLER_HOME` (absolute only) or `~/.hostler`, and
 /// `<home>/hostler.sock` when that path is at most 100 bytes, else
 /// `/tmp/hostler-<euid>-<hex of the first 8 bytes of SHA-256(home)>/hostler.sock`.
 public enum SocketLocator {
     public static let homeVariable = "HOSTLER_HOME"
     /// `paths.rs`'s `MAX_SOCKET_FILE_LEN`.
     public static let maxSocketFileLength = 100
-    /// `ProjectDirs::from("io.github", "dzamataev", "hostler").data_dir()` on macOS.
-    public static let defaultHomeComponents = ["Library", "Application Support",
-                                               "io.github.dzamataev.hostler"]
+    /// `paths.rs`'s `default_home()`: `~/.hostler`.
+    public static let defaultHomeComponents = [".hostler"]
 
     /// The per-user default home under `homeDirectory` (the user's home folder).
     public static func defaultHome(homeDirectory: String) -> String {

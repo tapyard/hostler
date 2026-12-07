@@ -262,6 +262,9 @@ struct PopoverView: View {
                     }
                     queueSection(store.model.queue, nowMs: nowMs)
                     devicesSection(store)
+                    if let machines = MachinesSummary(store.model.machines) {
+                        machinesSection(machines)
+                    }
                     Text(PopoverPresentation.screen(store.model.claims, formatTime: Self.time))
                         .font(.callout)
                         .accessibilityLabel(PopoverPresentation.screen(store.model.claims,
@@ -342,6 +345,52 @@ struct PopoverView: View {
         }
         .font(.callout)
         .accessibilityElement(children: .combine)
+    }
+
+    /// Only with a `machines.toml`: the counts in one line, then the first alerts (each opens
+    /// its machine in the window) and a broken file's error.
+    private func machinesSection(_ summary: MachinesSummary) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            PopoverCaption(text: summary.title)
+            if let error = summary.configError {
+                Text(String(localized: "machines.toml is invalid: \(error)"))
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .lineLimit(2)
+            }
+            ForEach(summary.alerts) { alert in
+                Button {
+                    routeAfterClosing { model.open(.machine(alert.machine)) }
+                } label: {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.orange)
+                            .font(.caption)
+                            .accessibilityHidden(true)
+                        Text(alert.machine)
+                            .font(.callout)
+                            .lineLimit(1)
+                        Text(alert.message)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                        Spacer(minLength: 0)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(alert.message)
+                .accessibilityLabel(String(localized: "\(alert.machine): \(alert.message)"))
+            }
+            if summary.more > 0 {
+                Text(PopoverPresentation.moreText(summary.more))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("popover.machines")
     }
 
     static func time(_ ms: Int64) -> String {

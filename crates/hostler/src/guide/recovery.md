@@ -98,3 +98,4 @@ reports it as `service.binary`.
 | `boot_failed` | The AVD or simulator did not boot. | `hostler devices show <alias>`; the message names the emulator's log |
 | `tool_missing` | adb or agent-device cannot be found. | `hostler devices tools --detect`; for agent-device, install it or point at a project's copy (the message has the command) |
 | `permission_denied` | A person-only device command reached the service without a person's confirmation (the CLI's own prompt was skipped, as in a direct service call). | a person runs the command in a terminal; an agent asks the operator |
+| `power_failed` | A machine power action was not sent: the machine did not answer over ssh, or its command failed (a `sudo` that needs a password, say). The message has the command's own error. | `hostler machines show <name>`; fix the ssh access or the command under `power` in `machines.toml` |

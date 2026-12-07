@@ -86,6 +86,40 @@
         }
       }
     },
+    "%@ ago": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ ago"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ назад"
+          }
+        }
+      }
+    },
+    "%@ available": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ available"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "доступно %@"
+          }
+        }
+      }
+    },
     "%@ belongs to uid %u, not to the current user; refusing to use it": {
       "extractionState": "manual",
       "localizations": {
@@ -103,6 +137,23 @@
         }
       }
     },
+    "%@ busy": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ busy"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "занят на %@"
+          }
+        }
+      }
+    },
     "%@ did not finish in time": {
       "extractionState": "manual",
       "localizations": {
@@ -116,6 +167,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "%@ не успел вовремя"
+          }
+        }
+      }
+    },
+    "%@ has no wake method in machines.toml: after this, hostler cannot bring it back. Someone has to turn it on by hand. Anyone using it now is cut off.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ has no wake method in machines.toml: after this, hostler cannot bring it back. Someone has to turn it on by hand. Anyone using it now is cut off."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "У %@ нет способа пробуждения в machines.toml: после этого hostler не сможет его вернуть. Включать придётся вручную. Все, кто им сейчас пользуется, потеряют доступ."
           }
         }
       }
@@ -171,6 +239,23 @@
         }
       }
     },
+    "%@ lists no machine.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ lists no machine."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "В %@ нет ни одного компьютера."
+          }
+        }
+      }
+    },
     "%@ may then ask for secrets and accounts. hostler records the approval and shows the same to its agents.": {
       "extractionState": "manual",
       "localizations": {
@@ -184,6 +269,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "%@ сможет запрашивать секреты и аккаунты. hostler запишет разрешение и покажет его своим агентам."
+          }
+        }
+      }
+    },
+    "%@ of %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ of %@"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ из %@"
+          }
+        }
+      }
+    },
+    "%@ read": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ read"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "чтение %@"
           }
         }
       }
@@ -218,6 +337,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "%@: работает"
+          }
+        }
+      }
+    },
+    "%@ used of %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ used of %@"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "занято %@ из %@"
+          }
+        }
+      }
+    },
+    "%@ used · %@ free of %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ used · %@ free of %@"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "занято %@ · свободно %@ из %@"
           }
         }
       }
@@ -273,6 +426,57 @@
         }
       }
     },
+    "%@ written": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ written"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "запись %@"
+          }
+        }
+      }
+    },
+    "%@ · %@ free": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ · %@ free"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ · %@ своб."
+          }
+        }
+      }
+    },
+    "%@ · %lld CPUs": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ · %lld CPUs"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ · ЦП: %lld"
+          }
+        }
+      }
+    },
     "%@ · capacity %u": {
       "extractionState": "manual",
       "localizations": {
@@ -303,6 +507,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "%@ · pid %@ · %@"
+          }
+        }
+      }
+    },
+    "%@ · sent %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ · sent %@"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ · отправлено %@"
           }
         }
       }
@@ -358,6 +579,23 @@
         }
       }
     },
+    "%@/s": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@/s"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@/с"
+          }
+        }
+      }
+    },
     "%@: %@": {
       "extractionState": "manual",
       "localizations": {
@@ -371,6 +609,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "%@: %@"
+          }
+        }
+      }
+    },
+    "%@: %@ · %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@: %@ · %@"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@: %@ · %@"
           }
         }
       }
@@ -392,6 +647,23 @@
         }
       }
     },
+    "%@…": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@…"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@…"
+          }
+        }
+      }
+    },
     "%lld": {
       "extractionState": "manual",
       "localizations": {
@@ -405,6 +677,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "%lld"
+          }
+        }
+      }
+    },
+    "%lld alerts": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld alerts"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "предупреждений: %lld"
           }
         }
       }
@@ -715,6 +1004,23 @@
         }
       }
     },
+    "%lld not read yet": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld not read yet"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ещё не прочитано: %lld"
+          }
+        }
+      }
+    },
     "%lld of %lld": {
       "extractionState": "manual",
       "localizations": {
@@ -766,6 +1072,23 @@
         }
       }
     },
+    "%lld offline": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld offline"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "не в сети: %lld"
+          }
+        }
+      }
+    },
     "%lld older workspaces are hidden": {
       "extractionState": "manual",
       "localizations": {
@@ -796,6 +1119,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "Старых рабочих копий показано: %lld"
+          }
+        }
+      }
+    },
+    "%lld online": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld online"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "в сети: %lld"
           }
         }
       }
@@ -987,6 +1327,23 @@
         }
       }
     },
+    "1 alert": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "1 alert"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "1 предупреждение"
+          }
+        }
+      }
+    },
     "1 check": {
       "extractionState": "manual",
       "localizations": {
@@ -1157,6 +1514,23 @@
         }
       }
     },
+    "A disk is almost full": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A disk is almost full"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Диск почти заполнен"
+          }
+        }
+      }
+    },
     "A heavy task looks stuck": {
       "extractionState": "manual",
       "localizations": {
@@ -1170,6 +1544,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "Тяжёлая задача выглядит зависшей"
+          }
+        }
+      }
+    },
+    "A machine is not answering": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A machine is not answering"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Компьютер не отвечает"
+          }
+        }
+      }
+    },
+    "A machine needs attention": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A machine needs attention"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Компьютеру нужно внимание"
           }
         }
       }
@@ -1289,6 +1697,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "Аккаунты"
+          }
+        }
+      }
+    },
+    "Actions": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Actions"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Действия"
           }
         }
       }
@@ -1425,6 +1850,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "Запуски агентов, которым нужны секреты, будут отклонены."
+          }
+        }
+      }
+    },
+    "Alerts": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Alerts"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Предупреждения"
           }
         }
       }
@@ -1820,6 +2262,23 @@
         }
       }
     },
+    "CPU": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "CPU"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ЦП"
+          }
+        }
+      }
+    },
     "Cancel": {
       "extractionState": "manual",
       "localizations": {
@@ -1850,23 +2309,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Отменить разблокировку"
-          }
-        }
-      }
-    },
-    "Capacity %lld": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Capacity %lld"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Размер %lld"
           }
         }
       }
@@ -2568,6 +3010,57 @@
         }
       }
     },
+    "Disk": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Disk"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Диск"
+          }
+        }
+      }
+    },
+    "Disk I/O": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Disk I/O"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "I/O диска"
+          }
+        }
+      }
+    },
+    "Disks": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Disks"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Диски"
+          }
+        }
+      }
+    },
     "Doctor — %@": {
       "extractionState": "manual",
       "localizations": {
@@ -2823,6 +3316,23 @@
         }
       }
     },
+    "Group": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Group"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Группа"
+          }
+        }
+      }
+    },
     "HOSTLER_HOME must be an absolute path, not \"%@\"": {
       "extractionState": "manual",
       "localizations": {
@@ -2938,6 +3448,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "Занято этой рабочей копией"
+          }
+        }
+      }
+    },
+    "Hibernate": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hibernate"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Гибернация"
+          }
+        }
+      }
+    },
+    "Hibernate %@?": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hibernate %@?"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Перевести %@ в гибернацию?"
           }
         }
       }
@@ -3061,6 +3605,57 @@
         }
       }
     },
+    "Host": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Host"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Хост"
+          }
+        }
+      }
+    },
+    "How many heavy tasks may run at the same time; the others wait in line. %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "How many heavy tasks may run at the same time; the others wait in line. %@"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сколько тяжёлых задач может идти одновременно, остальные ждут в очереди. %@"
+          }
+        }
+      }
+    },
+    "I understand that hostler cannot wake %@ again": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "I understand that hostler cannot wake %@ again"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Я понимаю, что hostler не сможет снова разбудить %@"
+          }
+        }
+      }
+    },
     "Install the app in /Applications first (scripts/macos.sh install).": {
       "extractionState": "manual",
       "localizations": {
@@ -3091,6 +3686,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "Установленные приложения"
+          }
+        }
+      }
+    },
+    "It did not answer in these reads.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "It did not answer in these reads."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "В этих чтениях он не отвечал."
           }
         }
       }
@@ -3265,6 +3877,23 @@
         }
       }
     },
+    "List your other computers in %@. hostler then reads them over ssh and can wake, sleep and reboot them.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "List your other computers in %@. hostler then reads them over ssh and can wake, sleep and reboot them."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Перечислите свои другие компьютеры в %@. hostler будет читать их состояние по ssh и сможет будить, усыплять и перезагружать их."
+          }
+        }
+      }
+    },
     "Live": {
       "extractionState": "manual",
       "localizations": {
@@ -3278,6 +3907,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "На связи"
+          }
+        }
+      }
+    },
+    "Load": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Load"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Нагрузка"
           }
         }
       }
@@ -3367,6 +4013,57 @@
         }
       }
     },
+    "Machine": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Machine"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Компьютер"
+          }
+        }
+      }
+    },
+    "Machines": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Machines"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Компьютеры"
+          }
+        }
+      }
+    },
+    "Machines: %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Machines: %@"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Компьютеры: %@"
+          }
+        }
+      }
+    },
     "Master password": {
       "extractionState": "manual",
       "localizations": {
@@ -3380,6 +4077,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "Мастер-пароль"
+          }
+        }
+      }
+    },
+    "Memory": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Memory"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Память"
+          }
+        }
+      }
+    },
+    "Memory is almost full": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Memory is almost full"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Память почти заполнена"
           }
         }
       }
@@ -3503,6 +4234,23 @@
         }
       }
     },
+    "No alerts.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No alerts."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Предупреждений нет."
+          }
+        }
+      }
+    },
     "No checkout of it is registered yet.": {
       "extractionState": "manual",
       "localizations": {
@@ -3567,6 +4315,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "Нет устройств"
+          }
+        }
+      }
+    },
+    "No disk read yet.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No disk read yet."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Диски ещё не прочитаны."
           }
         }
       }
@@ -3741,6 +4506,40 @@
         }
       }
     },
+    "No machines": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No machines"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Нет компьютеров"
+          }
+        }
+      }
+    },
+    "No machines yet": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No machines yet"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Компьютеров пока нет"
+          }
+        }
+      }
+    },
     "No note. Write one and Save.": {
       "extractionState": "manual",
       "localizations": {
@@ -3788,6 +4587,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "Других проектов не зарегистрировано."
+          }
+        }
+      }
+    },
+    "No power action since the service started.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No power action since the service started."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "С запуска службы действий питания не было."
           }
         }
       }
@@ -3877,6 +4693,23 @@
         }
       }
     },
+    "No reads yet.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No reads yet."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Чтений пока нет."
+          }
+        }
+      }
+    },
     "No registered device is here, and no new physical device is connected. Turn on Unregistered to see every device hostler found.": {
       "extractionState": "manual",
       "localizations": {
@@ -3952,6 +4785,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "Базы секретов пока нет"
+          }
+        }
+      }
+    },
+    "No wake method: hostler cannot bring this machine back once it is off.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No wake method: hostler cannot bring this machine back once it is off."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Нет способа пробуждения: выключенный компьютер hostler вернуть не сможет."
           }
         }
       }
@@ -4296,6 +5146,23 @@
         }
       }
     },
+    "Notify when one of your machines raises an alert": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Notify when one of your machines raises an alert"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Уведомлять о предупреждениях ваших компьютеров"
+          }
+        }
+      }
+    },
     "OK": {
       "extractionState": "manual",
       "localizations": {
@@ -4347,6 +5214,23 @@
         }
       }
     },
+    "One of your machines needs attention. Open hostler to see which.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "One of your machines needs attention. Open hostler to see which."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Одному из ваших компьютеров нужно внимание. Откройте hostler, чтобы узнать, какому."
+          }
+        }
+      }
+    },
     "Open %@": {
       "extractionState": "manual",
       "localizations": {
@@ -4394,6 +5278,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "Открыть устройство"
+          }
+        }
+      }
+    },
+    "Open Machine": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open Machine"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Открыть компьютер"
           }
         }
       }
@@ -4517,6 +5418,23 @@
         }
       }
     },
+    "Open the machine": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open the machine"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Открыть компьютер"
+          }
+        }
+      }
+    },
     "Opens the device": {
       "extractionState": "manual",
       "localizations": {
@@ -4530,6 +5448,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "Открывает устройство"
+          }
+        }
+      }
+    },
+    "Opens the machine": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Opens the machine"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Открывает компьютер"
           }
         }
       }
@@ -4636,6 +5571,40 @@
         }
       }
     },
+    "Power": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Power"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Питание"
+          }
+        }
+      }
+    },
+    "Power actions for %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Power actions for %@"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Действия питания для %@"
+          }
+        }
+      }
+    },
     "Preserved files": {
       "extractionState": "manual",
       "localizations": {
@@ -4734,6 +5703,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "Проекты"
+          }
+        }
+      }
+    },
+    "Put %@ to sleep?": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Put %@ to sleep?"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Перевести %@ в сон?"
           }
         }
       }
@@ -4853,6 +5839,91 @@
           "stringUnit": {
             "state": "translated",
             "value": "Прочитано"
+          }
+        }
+      }
+    },
+    "Read Now": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Read Now"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Прочитать сейчас"
+          }
+        }
+      }
+    },
+    "Read every machine now": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Read every machine now"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Прочитать все компьютеры сейчас"
+          }
+        }
+      }
+    },
+    "Read every machine now — %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Read every machine now — %@"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Прочитать все компьютеры сейчас — %@"
+          }
+        }
+      }
+    },
+    "Read this machine now": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Read this machine now"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Прочитать этот компьютер сейчас"
+          }
+        }
+      }
+    },
+    "Read this machine now — %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Read this machine now — %@"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Прочитать этот компьютер сейчас — %@"
           }
         }
       }
@@ -5006,6 +6077,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "Чтение…"
+          }
+        }
+      }
+    },
+    "Reboot": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reboot"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Перезагрузить"
+          }
+        }
+      }
+    },
+    "Reboot %@?": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reboot %@?"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Перезагрузить %@?"
           }
         }
       }
@@ -6098,6 +7203,57 @@
         }
       }
     },
+    "Shut Down": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Shut Down"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Выключить"
+          }
+        }
+      }
+    },
+    "Shut down %@?": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Shut down %@?"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Выключить %@?"
+          }
+        }
+      }
+    },
+    "Sleep": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sleep"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сон"
+          }
+        }
+      }
+    },
     "Source": {
       "extractionState": "manual",
       "localizations": {
@@ -6404,6 +7560,40 @@
         }
       }
     },
+    "Swap": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Swap"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Подкачка"
+          }
+        }
+      }
+    },
+    "System": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "System"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Система"
+          }
+        }
+      }
+    },
     "Take %@ over": {
       "extractionState": "manual",
       "localizations": {
@@ -6506,6 +7696,23 @@
         }
       }
     },
+    "Tasks at once": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tasks at once"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Задач одновременно"
+          }
+        }
+      }
+    },
     "Telemetry": {
       "extractionState": "manual",
       "localizations": {
@@ -6536,6 +7743,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "Терминал"
+          }
+        }
+      }
+    },
+    "The CPU is busy": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The CPU is busy"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Процессор загружен"
           }
         }
       }
@@ -6948,6 +8172,23 @@
         }
       }
     },
+    "This machine is no longer in machines.toml.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This machine is no longer in machines.toml."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Этого компьютера больше нет в machines.toml."
+          }
+        }
+      }
+    },
     "This project's secrets, declared or stored; values stay hidden until you reveal one.": {
       "extractionState": "manual",
       "localizations": {
@@ -6995,6 +8236,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "Талон"
+          }
+        }
+      }
+    },
+    "Time": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Time"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Время"
           }
         }
       }
@@ -7288,6 +8546,23 @@
         }
       }
     },
+    "Uptime": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Uptime"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Аптайм"
+          }
+        }
+      }
+    },
     "VPN": {
       "extractionState": "manual",
       "localizations": {
@@ -7386,6 +8661,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "Ждём вашего ответа в системном окне macOS."
+          }
+        }
+      }
+    },
+    "Wake": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wake"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Разбудить"
+          }
+        }
+      }
+    },
+    "Wake %@?": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wake %@?"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Разбудить %@?"
           }
         }
       }
@@ -7628,6 +8937,23 @@
         }
       }
     },
+    "always on": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "always on"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "всегда включён"
+          }
+        }
+      }
+    },
     "an agent can fix it": {
       "extractionState": "manual",
       "localizations": {
@@ -7828,6 +9154,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "подключение к службе hostler отменено"
+          }
+        }
+      }
+    },
+    "disk": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "disk"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "диск"
+          }
+        }
+      }
+    },
+    "done": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "done"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "выполнено"
           }
         }
       }
@@ -8036,6 +9396,23 @@
         }
       }
     },
+    "going to sleep": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "going to sleep"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "засыпает"
+          }
+        }
+      }
+    },
     "heavy task running": {
       "extractionState": "manual",
       "localizations": {
@@ -8066,6 +9443,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "занято: %@"
+          }
+        }
+      }
+    },
+    "hibernating": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "hibernating"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "уходит в гибернацию"
           }
         }
       }
@@ -8389,6 +9783,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "hostler останавливает её; место освободится, когда её процессы завершатся."
+          }
+        }
+      }
+    },
+    "hostler restarts %@ over ssh and watches until it is back. Anyone using it now is cut off.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "hostler restarts %@ over ssh and watches until it is back. Anyone using it now is cut off."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "hostler перезапустит %@ по ssh и проследит, пока он не вернётся. Все, кто им сейчас пользуется, потеряют доступ."
+          }
+        }
+      }
+    },
+    "hostler sends the command over ssh and watches until %@ stops answering. Wake brings it back. Anyone using it now is cut off.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "hostler sends the command over ssh and watches until %@ stops answering. Wake brings it back. Anyone using it now is cut off."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "hostler отправит команду по ssh и проследит, пока %@ не перестанет отвечать. «Разбудить» вернёт его. Все, кто им сейчас пользуется, потеряют доступ."
           }
         }
       }
@@ -8801,6 +10229,23 @@
         }
       }
     },
+    "last read before it went offline": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "last read before it went offline"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "последнее чтение до отключения"
+          }
+        }
+      }
+    },
     "lease": {
       "extractionState": "manual",
       "localizations": {
@@ -8865,6 +10310,57 @@
           "stringUnit": {
             "state": "translated",
             "value": "macOS отклонил уведомления для этой сборки (%@ %lld)."
+          }
+        }
+      }
+    },
+    "machines.toml cannot be read; the machines of its last good read stay.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "machines.toml cannot be read; the machines of its last good read stay."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "machines.toml не читается; остаются компьютеры из последнего удачного чтения."
+          }
+        }
+      }
+    },
+    "machines.toml is invalid: %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "machines.toml is invalid: %@"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "machines.toml с ошибкой: %@"
+          }
+        }
+      }
+    },
+    "memory": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "memory"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "память"
           }
         }
       }
@@ -8937,6 +10433,40 @@
         }
       }
     },
+    "none": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "none"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "нет"
+          }
+        }
+      }
+    },
+    "not answering": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "not answering"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "не отвечает"
+          }
+        }
+      }
+    },
     "not approved for secrets": {
       "extractionState": "manual",
       "localizations": {
@@ -8988,6 +10518,23 @@
         }
       }
     },
+    "not read yet": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "not read yet"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ещё не прочитан"
+          }
+        }
+      }
+    },
     "not registered": {
       "extractionState": "manual",
       "localizations": {
@@ -9022,6 +10569,23 @@
         }
       }
     },
+    "offline": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "offline"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "не в сети"
+          }
+        }
+      }
+    },
     "ok": {
       "extractionState": "manual",
       "localizations": {
@@ -9035,6 +10599,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "успешно"
+          }
+        }
+      }
+    },
+    "online": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "online"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "в сети"
           }
         }
       }
@@ -9073,6 +10654,23 @@
         }
       }
     },
+    "prints a commented file to start from": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "prints a commented file to start from"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "выводит образец файла с комментариями"
+          }
+        }
+      }
+    },
     "problem": {
       "extractionState": "manual",
       "localizations": {
@@ -9103,6 +10701,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "подобрано"
+          }
+        }
+      }
+    },
+    "rebooting": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "rebooting"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "перезагружается"
           }
         }
       }
@@ -9154,6 +10769,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "работает"
+          }
+        }
+      }
+    },
+    "seen %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "seen %@"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "в сети %@"
           }
         }
       }
@@ -9647,6 +11279,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "ожидает одобрения"
+          }
+        }
+      }
+    },
+    "waking": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "waking"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "просыпается"
           }
         }
       }

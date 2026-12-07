@@ -83,6 +83,13 @@ impl Snapshot for crate::contract::projects::ProjectsSnapshot {
     }
 }
 
+impl Snapshot for crate::contract::machines::MachinesSnapshot {
+    fn numbered(mut self, seq: u64) -> Event {
+        self.as_of_seq = seq;
+        Event::MachinesChanged(Box::new(self))
+    }
+}
+
 /// One published event with its number.
 #[derive(Clone, Debug)]
 pub struct Published {
@@ -175,6 +182,7 @@ impl EventBus {
             Event::ClaimsChanged(s) => s.numbered(seq),
             Event::DevicesChanged(s) => (*s).numbered(seq),
             Event::ProjectsChanged(s) => (*s).numbered(seq),
+            Event::MachinesChanged(s) => (*s).numbered(seq),
             other => other,
         })
     }
@@ -245,7 +253,8 @@ fn key_of(seq: u64, event: &Event) -> Key {
         | Event::ClaimsChanged(_)
         | Event::DevicesChanged(_)
         | Event::SecretsLockChanged(_)
-        | Event::ProjectsChanged(_) => Key::Snapshot(event.kind()),
+        | Event::ProjectsChanged(_)
+        | Event::MachinesChanged(_) => Key::Snapshot(event.kind()),
         Event::SecretRequestChanged(info) => Key::Request(event.kind(), info.id.clone()),
         Event::AccountRequestChanged(info) => Key::Request(event.kind(), info.id.clone()),
         Event::ClaimsSeized(_) | Event::DevicesInstalled(_) => Key::Record(seq),

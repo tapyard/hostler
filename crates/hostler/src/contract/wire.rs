@@ -18,6 +18,7 @@ use super::claims::{
 };
 use super::devices::{DevicesSnapshot, InstallEvent, ToolPathsSet};
 use super::heavy::{HeavyAcquire, HeavyRelease, HeavyStarted, HistoryQuery, QueueSnapshot};
+use super::machines::{MachinesSnapshot, PowerRequest};
 use super::projects::ProjectsSnapshot;
 use super::secrets::{
     DeclaredSecret, Decline, Materialize, ProjectRef, Prove, SecretImport, SecretRequest,
@@ -273,6 +274,23 @@ pub enum Request {
     /// Answers `RequestsSnapshot`.
     #[serde(rename = "requests.snapshot")]
     RequestsSnapshot,
+    // ---- P7: machines ----
+    /// Answers `MachinesSnapshot`.
+    #[serde(rename = "machines.snapshot")]
+    MachinesSnapshot,
+    /// Reads the named machine (every machine when `None`) now. Answers `MachinesSnapshot`:
+    /// with `wait`, once the reads are in; without, at once (the reads then arrive as
+    /// `machines.changed`).
+    #[serde(rename = "machines.refresh")]
+    MachinesRefresh {
+        #[serde(default)]
+        machine: Option<String>,
+        #[serde(default)]
+        wait: bool,
+    },
+    /// Sends a power action; answers `PowerOutcome` once it was sent.
+    #[serde(rename = "machines.power")]
+    MachinesPower(PowerRequest),
 }
 
 /// `requests.snapshot`'s answer: every pending secret and account request (spec §6.2).
@@ -359,6 +377,9 @@ pub enum Event {
     ProjectsChanged(Box<ProjectsSnapshot>),
     #[serde(rename = "accounts.request_changed")]
     AccountRequestChanged(AccountRequestInfo),
+    // ---- P7 ----
+    #[serde(rename = "machines.changed")]
+    MachinesChanged(Box<MachinesSnapshot>),
     /// Something could not be delivered to this connection (spec §6.2): its backlog was
     /// cleared; the client reads every snapshot again. Events after it follow as usual.
     #[serde(rename = "resync")]
@@ -390,6 +411,7 @@ impl Event {
             Event::DevicesInstalled(_) => "devices.installed",
             Event::ProjectsChanged(_) => "projects.changed",
             Event::AccountRequestChanged(_) => "accounts.request_changed",
+            Event::MachinesChanged(_) => "machines.changed",
             Event::Resync { .. } => "resync",
         }
     }
@@ -403,6 +425,7 @@ impl Event {
             Event::ClaimsChanged(s) => Some(s.as_of_seq),
             Event::DevicesChanged(s) => Some(s.as_of_seq),
             Event::ProjectsChanged(s) => Some(s.as_of_seq),
+            Event::MachinesChanged(s) => Some(s.as_of_seq),
             Event::SecretRequestChanged(_)
             | Event::ClaimsSeized(_)
             | Event::DevicesInstalled(_)
@@ -1128,6 +1151,17 @@ pub(crate) mod tests {
             },
             Request::ProjectsSnapshot,
             Request::RequestsSnapshot,
+            Request::MachinesSnapshot,
+            Request::MachinesRefresh {
+                machine: Some("vps1".into()),
+                wait: true,
+            },
+            Request::MachinesPower(crate::contract::machines::PowerRequest {
+                machine: "vps1".into(),
+                action: crate::contract::machines::PowerAction::Reboot,
+                force: false,
+                background: true,
+            }),
         ]
     }
 
@@ -1146,6 +1180,9 @@ pub(crate) mod tests {
             "heavy.stop",
             "projects.snapshot",
             "requests.snapshot",
+            "machines.snapshot",
+            "machines.refresh",
+            "machines.power",
         ];
         let requests = p5_requests();
         assert_eq!(requests.len(), methods.len());
@@ -1207,6 +1244,7 @@ pub(crate) mod tests {
             Event::DevicesChanged(Box::new(devices::fixtures::snapshot())),
             Event::DevicesInstalled(Box::new(devices::fixtures::install_event())),
             Event::ProjectsChanged(Box::new(projects::fixtures::snapshot())),
+            Event::MachinesChanged(Box::new(crate::contract::machines::fixtures::snapshot())),
             Event::AccountRequestChanged(AccountRequestInfo {
                 id: "6f1e6a9b".into(),
                 project_id: "p1".into(),
@@ -1236,6 +1274,7 @@ pub(crate) mod tests {
             "devices.changed",
             "devices.installed",
             "projects.changed",
+            "machines.changed",
             "accounts.request_changed",
             "resync",
         ];
@@ -1272,7 +1311,8 @@ pub(crate) mod tests {
                 | "secrets.lock_changed"
                 | "claims.changed"
                 | "devices.changed"
-                | "projects.changed" => {
+                | "projects.changed"
+                | "machines.changed" => {
                     assert_eq!(event.as_of_seq(), value["data"]["as_of_seq"].as_u64())
                 }
                 _ => assert_eq!(event.as_of_seq(), None, "{}", event.kind()),

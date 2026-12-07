@@ -10,6 +10,8 @@ public enum NotificationKind: String, CaseIterable, Codable, Sendable {
     case stuckTask
     /// A seizure or hand-over (`claims.seized`).
     case seizure
+    /// A new alert on one of the person's machines (`machines.toml`, P7).
+    case machineAlert
 }
 
 /// Which kinds notify. All on by default; Task 9's settings view stores it.
@@ -18,8 +20,19 @@ public struct NotificationSettings: Equatable, Codable, Sendable {
     public var request = true
     public var stuckTask = true
     public var seizure = true
+    public var machineAlert = true
 
     public init() {}
+
+    /// A kind missing from stored settings (one added since they were saved) is on.
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        newDevice = try container.decodeIfPresent(Bool.self, forKey: .newDevice) ?? true
+        request = try container.decodeIfPresent(Bool.self, forKey: .request) ?? true
+        stuckTask = try container.decodeIfPresent(Bool.self, forKey: .stuckTask) ?? true
+        seizure = try container.decodeIfPresent(Bool.self, forKey: .seizure) ?? true
+        machineAlert = try container.decodeIfPresent(Bool.self, forKey: .machineAlert) ?? true
+    }
 
     public func allows(_ kind: NotificationKind) -> Bool {
         switch kind {
@@ -27,6 +40,7 @@ public struct NotificationSettings: Equatable, Codable, Sendable {
         case .request: request
         case .stuckTask: stuckTask
         case .seizure: seizure
+        case .machineAlert: machineAlert
         }
     }
 }
@@ -36,6 +50,8 @@ public enum NotificationTarget: Hashable, Sendable {
     case popover
     case device(ResourceId)
     case queue
+    /// The Machines section with this machine selected.
+    case machine(String)
 }
 
 /// One notification to post. `id` is stable per subject (a request id, a task id, …).
@@ -65,6 +81,13 @@ public struct SeizureFact: Hashable, Sendable {
     public var atMs: Int64
 }
 
+/// One alert of a machine as the rules see it: the machine's name (from the person's
+/// `machines.toml`) and the alert's kind.
+public struct MachineAlertFact: Hashable, Sendable {
+    public var machine: String
+    public var kind: AlertKind
+}
+
 /// What the rules compare between two moments: each part is `nil` while it is not known yet
 /// (nothing read). The first time a part is known is its baseline: devices, stuck tasks and
 /// seizures notify nothing then; pending requests give one summary (spec §9.4, P5-L11).
@@ -77,17 +100,21 @@ public struct NotificationFacts: Equatable, Sendable {
     public var stuckTasks: [String: HeavyEntry]?
     /// Seizures since the store's first resync read, by subject key (`seizureKey`).
     public var seizures: [String: SeizureFact]?
+    /// The machines' alerts, by subject key (`machine-alert:<machine>|<kind>`).
+    public var machineAlerts: [String: MachineAlertFact]?
 
     public init(unregisteredDevices: [ResourceId: DeviceInfo]? = nil,
                 pendingSecretRequests: [String: SecretRequestInfo]? = nil,
                 pendingAccountRequests: [String: AccountRequestInfo]? = nil,
                 stuckTasks: [String: HeavyEntry]? = nil,
-                seizures: [String: SeizureFact]? = nil) {
+                seizures: [String: SeizureFact]? = nil,
+                machineAlerts: [String: MachineAlertFact]? = nil) {
         self.unregisteredDevices = unregisteredDevices
         self.pendingSecretRequests = pendingSecretRequests
         self.pendingAccountRequests = pendingAccountRequests
         self.stuckTasks = stuckTasks
         self.seizures = seizures
+        self.machineAlerts = machineAlerts
     }
 
     /// The facts of `model` at `nowMs`. A model that has never been read has none.
@@ -114,6 +141,16 @@ public struct NotificationFacts: Equatable, Sendable {
         }
         if let since = seizuresSinceMs, model.service != nil {
             seizures = Self.seizures(of: model, since: since)
+        }
+        if let machines = model.machines {
+            var alerts: [String: MachineAlertFact] = [:]
+            for machine in machines.machines {
+                for alert in machine.alerts {
+                    alerts["machine-alert:\(machine.name)|\(alert.kind.rawValue)"] =
+                        MachineAlertFact(machine: machine.name, kind: alert.kind)
+                }
+            }
+            machineAlerts = alerts
         }
     }
 
@@ -150,6 +187,7 @@ public struct NotificationFacts: Equatable, Sendable {
         for id in (pendingAccountRequests ?? [:]).keys { ids.insert("account-request:\(id)") }
         for id in (stuckTasks ?? [:]).keys { ids.insert("stuck:\(id)") }
         for key in (seizures ?? [:]).keys { ids.insert(key) }
+        for key in (machineAlerts ?? [:]).keys { ids.insert(key) }
         return ids
     }
 }
@@ -265,6 +303,12 @@ public enum NotificationRules {
                 consider(key, baseline: old == nil, kind: .seizure) { seized(fact, id: key) }
             }
         }
+        if let alerts = new.machineAlerts {
+            let old = old.machineAlerts
+            for (key, fact) in alerts.sorted(by: { $0.key < $1.key }) where old?[key] == nil {
+                consider(key, baseline: old == nil, kind: .machineAlert) { machineAlert(fact, id: key) }
+            }
+        }
         notified.settle(current: new.subjects, notified: posted)
         return (notes, notified)
     }
@@ -317,6 +361,22 @@ public enum NotificationRules {
             title: String(localized: "A claim was taken over"),
             body: String(localized: "Another workspace took it over. Open hostler to see which."),
             target: .popover)
+    }
+
+    /// Generic like the others (P5-L17): the machine's name (free text from `machines.toml`,
+    /// which an agent may have written) and the alert's message stay in the app; the target
+    /// selects the machine.
+    static func machineAlert(_ fact: MachineAlertFact, id: String) -> AppNotification {
+        let title: String = switch fact.kind {
+        case .disk: String(localized: "A disk is almost full")
+        case .memory: String(localized: "Memory is almost full")
+        case .cpu: String(localized: "The CPU is busy")
+        case .unreachable: String(localized: "A machine is not answering")
+        }
+        return AppNotification(
+            kind: .machineAlert, id: id, title: title,
+            body: String(localized: "One of your machines needs attention. Open hostler to see which."),
+            target: .machine(fact.machine))
     }
 
     static func requestsWaiting(_ count: Int) -> AppNotification {

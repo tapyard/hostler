@@ -19,7 +19,7 @@ use hostler::service::{NoManager, ServiceManager};
 use serde_json::{Value, json};
 
 const OLDER: [(&str, &str); 1] = [("HOSTLER_TEST_CONTRACT_VERSION", "3")];
-const NEWER: [(&str, &str); 1] = [("HOSTLER_TEST_CONTRACT_VERSION", "6")];
+const NEWER: [(&str, &str); 1] = [("HOSTLER_TEST_CONTRACT_VERSION", "7")];
 
 /// A `hostler service run` started with test variables of its own (the client never has them).
 /// Dropped: stopped if it still runs, then reaped.
@@ -209,7 +209,7 @@ fn older_idle_service_is_replaced() {
     let out = run(&home, &["service", "start"]);
     assert!(out.status.success(), "service start: {}", stderr(&out));
     assert!(
-        stderr(&out).contains("replaced an older hostler service (contract 3 → 5)"),
+        stderr(&out).contains("replaced an older hostler service (contract 3 → 6)"),
         "{}",
         stderr(&out)
     );
@@ -464,7 +464,7 @@ async fn newer_service_is_never_stopped() {
         "{error}"
     );
     assert_eq!(pid(&home), Some(newer.pid()));
-    assert_eq!(status(&home)["data"]["contract_version"], 6);
+    assert_eq!(status(&home)["data"]["contract_version"], 7);
 }
 
 /// Holds never block a stop; a TTL hold survives the replacement in the store.

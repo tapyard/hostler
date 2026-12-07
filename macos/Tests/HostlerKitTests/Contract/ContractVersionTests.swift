@@ -4,7 +4,7 @@ import HostlerKit
 
 @Suite struct ContractVersionTests {
     @Test func theContractIsVersion5() {
-        #expect(Contract.version == 5)
+        #expect(Contract.version == 6)
     }
 
     @Test func framesAreAtMost8MiB() {

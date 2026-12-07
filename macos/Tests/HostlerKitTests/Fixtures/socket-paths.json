@@ -2,8 +2,8 @@
   "cases": [
     {
       "fallback": false,
-      "home": "/Users/someone/Library/Application Support/io.github.dzamataev.hostler",
-      "socket": "/Users/someone/Library/Application Support/io.github.dzamataev.hostler/hostler.sock"
+      "home": "/Users/someone/.hostler",
+      "socket": "/Users/someone/.hostler/hostler.sock"
     },
     {
       "fallback": false,
