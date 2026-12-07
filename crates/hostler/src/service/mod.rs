@@ -191,6 +191,9 @@ async fn serve_locked(paths: &Paths) -> anyhow::Result<()> {
     // Dropping the listener removes the socket file while the lock is still held.
     let machines =
         crate::machines::service::MachinesService::new(paths.machines.clone(), events.clone());
+    if let Some(dir) = &paths.ssh_control {
+        machines.share_ssh_connections(dir.clone());
+    }
     server::serve(
         listener, engine, claims, secrets, devices, machines, events, shutdown,
     )

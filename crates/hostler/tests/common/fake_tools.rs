@@ -1,11 +1,11 @@
 //! Fake device tools for the integration tests (P3b Task 2). Include it with
 //! `#[path = "common/fake_tools.rs"] mod fake_tools;`.
 //!
-//! `FakeTools::new()` copies the `fake_tool` example to every tool under `<dir>/bin`; `.env()`
-//! points hostler at them (`HOSTLER_TEST_FAKE_TOOLS`). `.script(…)` sets the answers (see
-//! `examples/fake_tool.rs`), `.calls()` reads what was called. Every logged call must pass the
-//! exact allowlist (anti-goal 2), and a node call must run the fake agent-device script: checked by
-//! `.calls()` and again on drop, the suite-wide check.
+//! `FakeTools::new()` links (Unix) or copies (Windows) the `fake_tool` example to every tool
+//! under `<dir>/bin`; `.env()` points hostler at them (`HOSTLER_TEST_FAKE_TOOLS`). `.script(…)`
+//! sets the answers (see `examples/fake_tool.rs`), `.calls()` reads what was called. Every logged
+//! call must pass the exact allowlist (anti-goal 2), and a node call must run the fake
+//! agent-device script: checked by `.calls()` and again on drop, the suite-wide check.
 //!
 //! Declare a `FakeTools` **before** the service or home handle it serves, so that handle drops
 //! (and its service stops) first and every call it made is checked; never keep one in a static.
@@ -65,9 +65,11 @@ pub fn fake_tool_exe() -> &'static Path {
 impl FakeTools {
     pub fn new() -> FakeTools {
         let exe = fake_tool_exe();
-        // Copies, never hard links: on macOS, fresh processes of a hard-linked, ad-hoc-signed
-        // binary were killed (SIGKILL) at random under load. Beside the build, so a copy is a
-        // cheap clone where the file system has them.
+        // Symlinks on Unix, never hard links or per-test copies: on macOS, hard-linked
+        // ad-hoc-signed binaries were killed (SIGKILL) under load, and per-test copies force
+        // `syspolicyd` to re-verify hundreds of fresh binaries in parallel (2.5–10+ s first-exec
+        // stalls). A symlink executes the single built `fake_tool` binary while preserving
+        // `<dir>/bin/<tool>` in `argv[0]`. Windows keeps copies so no symlink privilege is needed.
         let dir = tempfile::Builder::new()
             .prefix("fake-tools-")
             .tempdir_in(exe.parent().unwrap())
@@ -76,6 +78,9 @@ impl FakeTools {
         std::fs::create_dir_all(&bin).unwrap();
         for tool in Tool::ALL {
             let to = bin.join(tool.file_name());
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(exe, &to).unwrap();
+            #[cfg(not(unix))]
             std::fs::copy(exe, &to).unwrap();
         }
         // Only its path matters: the fake `node` answers the agent-device calls itself.

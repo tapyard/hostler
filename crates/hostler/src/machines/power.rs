@@ -5,7 +5,7 @@
 use std::time::Duration;
 
 use super::config::{Host, MachineSpec, Wake, format_mac};
-use super::run::{RunOutput, run_here, run_remote, run_script};
+use super::run::{Control, RunOutput, run_here, run_remote, run_script};
 use crate::contract::machines::{MachineOs, PowerAction};
 
 pub const MARKER: &str = "hostler-power=sent";
@@ -64,7 +64,11 @@ pub fn judge(action: PowerAction, out: &RunOutput) -> Result<String, String> {
 }
 
 /// Sends an action other than wake.
-pub async fn send(spec: &MachineSpec, action: PowerAction) -> Result<String, String> {
+pub async fn send(
+    spec: &MachineSpec,
+    action: PowerAction,
+    control: &Control,
+) -> Result<String, String> {
     let Some(command) = spec.command(action) else {
         return Err(format!(
             "{} is not configured for {}",
@@ -79,14 +83,14 @@ pub async fn send(spec: &MachineSpec, action: PowerAction) -> Result<String, Str
         ));
     }
     let script = power_script(spec.os, command);
-    let out = run_script(&spec.host, spec.os, &script, POWER_TIMEOUT)
+    let out = run_script(&spec.host, spec.os, &script, POWER_TIMEOUT, control)
         .await
         .map_err(|e| format!("cannot start ssh: {e}"))?;
     judge(action, &out)
 }
 
 /// Sends the wake.
-pub async fn wake(spec: &MachineSpec) -> Result<String, String> {
+pub async fn wake(spec: &MachineSpec, control: &Control) -> Result<String, String> {
     let Some(wake) = &spec.wake else {
         return Err(format!(
             "{} has no wake method; add `wake` to its entry in machines.toml",
@@ -104,7 +108,7 @@ pub async fn wake(spec: &MachineSpec) -> Result<String, String> {
         }
         Wake::Command { via, command } => {
             let out = match via {
-                Some(via) => run_remote(via, command, WAKE_TIMEOUT).await,
+                Some(via) => run_remote(via, command, WAKE_TIMEOUT, control).await,
                 None => run_here(command, WAKE_TIMEOUT).await,
             }
             .map_err(|e| format!("cannot start the wake command: {e}"))?;
@@ -225,7 +229,10 @@ mod tests {
             power: Vec::new(),
             thresholds: Default::default(),
         };
-        assert_eq!(wake(&spec).await.unwrap(), "wake sent through this machine");
+        assert_eq!(
+            wake(&spec, &Control::default()).await.unwrap(),
+            "wake sent through this machine"
+        );
         let spec = MachineSpec {
             wake: Some(Wake::Command {
                 via: None,
@@ -233,7 +240,7 @@ mod tests {
             }),
             ..spec
         };
-        let e = wake(&spec).await.unwrap_err();
+        let e = wake(&spec, &Control::default()).await.unwrap_err();
         assert!(e.contains("exit code 4") && e.contains("nope"), "{e}");
     }
 }

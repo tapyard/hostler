@@ -1281,11 +1281,19 @@ mod cli {
             .hostler(&a, &["run", "--device", "pixel_9", "--", "sleep", "30"])
             .spawn()
             .unwrap();
-        let b_ws = lab.home.workspace(&b).unwrap().id;
-        hold_until(&lab.home, &b_ws, "A's run holds it", |o| {
-            matches!(o, ClaimOutcome::Busy { blockers, .. }
-                if blockers.iter().any(|b| matches!(b, Blocker::Claim { .. })))
-        });
+        let a_ws = lab.home.workspace(&a).unwrap().id;
+        // Poll the snapshot (read-only) so a slow `run` spawn never lets B steal the hold.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !lab
+            .home
+            .snapshot()
+            .resources
+            .iter()
+            .any(|r| r.resource.id.0 == AVD && r.claims.iter().any(|c| c.workspace.id == a_ws))
+        {
+            assert!(Instant::now() < deadline, "A's run holds it");
+            std::thread::sleep(Duration::from_millis(50));
+        }
         lab.answers(failing_status(&lab.tools));
         until(&lab.home, "unreadable", |s| !s.tools.sessions_known);
         let out = lab
@@ -1375,14 +1383,17 @@ mod cli {
         takeover_closes_the_session(&lab);
     }
 
-    /// P3bT9b-4: a slow status (4.5 s) in flight and the hourly version check due (4.5 s,
-    /// slow): the commit's fresh read waits for the cycle in flight and runs its own, and the
-    /// takeover fits the client's 15 s commit bound.
+    /// P3bT9b-4: a slow status (3.5 s) in flight and the hourly version check due (3.5 s,
+    /// slow): the commit's fresh read waits for the cycle in flight, runs its own alongside
+    /// `--version` rather than behind it, and fits the client's 15 s commit bound.
     #[test]
     fn seize_commit_refresh_reuses_an_inflight_read_and_fits_the_15_s_bound() {
-        let slow = json!({"__status": status(&[]), "__delay_ms": 4500});
+        // 3.5 s keeps 1.5 s of headroom under STATUS_BOUND / VERSION_BOUND (5 s) so load
+        // jitter does not trip the per-call timeout; concurrency with `--version` is checked
+        // directly on `at_ms`.
+        let slow = json!({"__status": status(&[]), "__delay_ms": 3500});
         let lab = Lab::new_with(
-            json!({"__android": slow, "__version": "0.21.36", "__version_delay_ms": 4500}),
+            json!({"__android": slow, "__version": "0.21.36", "__version_delay_ms": 3500}),
             false,
             true,
         );
@@ -1400,6 +1411,10 @@ mod cli {
             assert!(Instant::now() < deadline, "no read started");
             std::thread::sleep(Duration::from_millis(50));
         }
+        let b_start_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64;
         let started = Instant::now();
         let out = lab
             .hostler(
@@ -1418,13 +1433,33 @@ mod cli {
         let took = started.elapsed();
         assert_eq!(code(&out), Some(0), "{}", stderr(&out));
         assert!(took < Duration::from_secs(15), "{took:?}");
+        let calls = lab.tools.calls();
+        let statuses: Vec<_> = calls
+            .iter()
+            .filter(|c| c.tool == "node" && c.args.get(1).map(String::as_str) == Some("device"))
+            .collect();
+        let version = calls
+            .iter()
+            .find(|c| c.tool == "node" && c.args.get(1).map(String::as_str) == Some("--version"))
+            .expect("the version check ran");
         assert!(
-            lab.tools
-                .calls()
-                .iter()
-                .any(|c| c.args.get(1).map(String::as_str) == Some("--version")),
-            "the version check ran"
+            statuses.len() >= 2,
+            "commit ran its own fresh read: {statuses:#?}"
         );
+        assert!(
+            statuses[1].at_ms >= statuses[0].at_ms + 3000,
+            "commit's fresh read overlapped the in-flight read: status_1={}ms, status_2={}ms",
+            statuses[0].at_ms,
+            statuses[1].at_ms,
+        );
+        if b_start_ms < version.at_ms {
+            assert!(
+                statuses[1].at_ms - version.at_ms < 3000,
+                "commit's fresh read waited for --version: status_2={}ms, version={}ms",
+                statuses[1].at_ms,
+                version.at_ms,
+            );
+        }
     }
 
     /// P3-15: a claim end while a read is in flight: that read (it started before the end)

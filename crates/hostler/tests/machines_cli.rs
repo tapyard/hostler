@@ -17,7 +17,7 @@ const FAKE_SSH: &str = r#"#!/bin/sh
 while [ $# -gt 0 ]; do
   case "$1" in
     --) shift; break ;;
-    -o) shift 2 ;;
+    -o) echo "$2" >> "$HOSTLER_TEST_SSH_LOG.opts"; shift 2 ;;
     *) shift ;;
   esac
 done
@@ -236,6 +236,38 @@ fn reads_power_and_refusals() {
     );
     let unknown = fake.json(&["wake", "nope"]);
     assert_eq!(unknown["error"]["code"], "unknown_resource");
+}
+
+#[test]
+fn reads_and_the_wake_relay_share_ssh_connections_in_a_private_folder() {
+    let fake = Fake::new(Some(CONFIG));
+    assert_eq!(fake.json(&["refresh"])["ok"], true);
+    assert_eq!(fake.json(&["wake", "pc"])["ok"], true);
+    let opts = fake.log(".opts");
+    // The file says `interval = 3600`: a master lives an hour and a minute past its last use.
+    for want in ["ControlMaster=auto", "ControlPersist=3660"] {
+        assert!(opts.lines().any(|l| l == want), "{want} in {opts}");
+    }
+    // Every ssh run of the test (four reads, the relay) got the same sharing options.
+    let paths: Vec<&str> = opts
+        .lines()
+        .filter(|l| l.starts_with("ControlPath="))
+        .collect();
+    assert!(paths.len() >= 5, "{opts}");
+    assert!(paths.windows(2).all(|w| w[0] == w[1]), "{opts}");
+    let dir = Path::new(
+        paths[0]
+            .trim_start_matches("ControlPath=\"")
+            .trim_end_matches("/%C\""),
+    );
+    // The service made it, private, and under its home when the path fits a socket.
+    let mode = std::fs::metadata(dir).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o700, "{}", dir.display());
+    assert!(
+        dir.starts_with(&fake.home.home) || dir.starts_with("/tmp"),
+        "{}",
+        dir.display()
+    );
 }
 
 #[test]

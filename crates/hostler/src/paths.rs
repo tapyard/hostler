@@ -19,6 +19,10 @@ pub struct Paths {
     pub runs: PathBuf,
     /// The machines configuration (P7).
     pub machines: PathBuf,
+    /// Where `ssh` keeps the connections the service reuses between reads of a machine: a
+    /// private folder, created when the service uses it. `None` where ssh cannot share a
+    /// connection (a Windows client) or no folder fits a socket path.
+    pub ssh_control: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -81,6 +85,7 @@ impl Paths {
             kdbx: home.join("hostler.kdbx"),
             runs: home.join("runs"),
             machines: home.join("machines.toml"),
+            ssh_control: ssh_control_dir(&home),
             custom_home,
             home,
         }
@@ -128,6 +133,49 @@ fn socket_name(home: &Path) -> SocketName {
                 .join("hostler.sock"),
         )
     }
+}
+
+/// The longest control folder ssh can bind in: a socket path holds 103 bytes (macOS 104 with
+/// the NUL), and ssh binds `<dir>/<%C: 40 hex>.<16 random>` before renaming it (measured: a
+/// folder of 46 bytes fails with OpenSSH 10.5, and a failed bind fails the whole command).
+#[cfg(unix)]
+const MAX_SSH_CONTROL_DIR_LEN: usize = 103 - 1 - 40 - 17;
+
+/// `<home>/ssh`; when that is too long for a socket, the private folder under `/tmp` that the
+/// service socket falls back to; when even that is, none (the reads then open one connection
+/// each, as without sharing).
+#[cfg(unix)]
+fn ssh_control_dir(home: &Path) -> Option<PathBuf> {
+    let beside = home.join("ssh");
+    let fallback = Path::new("/tmp")
+        .join(format!("hostler-{}-{}", current_uid(), home_hash(home)))
+        .join("ssh");
+    [beside, fallback]
+        .into_iter()
+        .find(|dir| dir.as_os_str().as_encoded_bytes().len() <= MAX_SSH_CONTROL_DIR_LEN)
+}
+
+// Win32-OpenSSH has no connection sharing.
+#[cfg(windows)]
+fn ssh_control_dir(_home: &Path) -> Option<PathBuf> {
+    None
+}
+
+/// Creates the ssh control folder if it is gone (it is checked before every ssh start, a
+/// deleted folder would fail every read) and refuses one other users can reach. Its parent is
+/// checked first: the `/tmp/hostler-<uid>-<hash>` of a long home has a predictable name, and
+/// someone else's folder there could swap `ssh` for their own between this check and ssh's
+/// connect.
+pub fn ensure_ssh_control_dir(dir: &Path) -> anyhow::Result<()> {
+    #[cfg(unix)]
+    {
+        if let Some(parent) = dir.parent() {
+            ensure_private_dir(parent)?;
+        }
+        ensure_private_dir(dir)
+    }
+    #[cfg(not(unix))]
+    std::fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))
 }
 
 // Linux abstract sockets ignore file permissions, so they are never used.
@@ -202,6 +250,86 @@ fn check_private_dir(dir: &Path) -> anyhow::Result<()> {
         );
     }
     Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod ssh_control_tests {
+    use super::*;
+
+    fn len(dir: &Path) -> usize {
+        dir.as_os_str().as_encoded_bytes().len()
+    }
+
+    #[test]
+    fn the_control_folder_fits_a_socket_path() {
+        let short = Path::new("/Users/someone/.hostler");
+        let dir = ssh_control_dir(short).unwrap();
+        assert_eq!(dir, short.join("ssh"));
+        // The longest the home may be, and one byte more.
+        let edge = format!(
+            "/{}",
+            "h".repeat(MAX_SSH_CONTROL_DIR_LEN - "/ssh".len() - 1)
+        );
+        assert_eq!(
+            len(&PathBuf::from(&edge).join("ssh")),
+            MAX_SSH_CONTROL_DIR_LEN
+        );
+        assert!(ssh_control_dir(Path::new(&edge)).is_some_and(|d| d.starts_with(&edge)));
+        let long = Path::new(
+            "/Users/someone/a/long/path/to/a/home/that/does/not/fit/a/socket/path/at/all/never/ever/ever/again",
+        );
+        let dir = ssh_control_dir(long).unwrap();
+        assert!(len(&dir) <= MAX_SSH_CONTROL_DIR_LEN, "{}", dir.display());
+        // The same private folder as the service socket's fallback.
+        let Paths {
+            socket: SocketName::File(socket),
+            ..
+        } = Paths::under(long.into(), true)
+        else {
+            panic!("a file socket");
+        };
+        assert_eq!(dir.parent(), socket.parent());
+        assert!(dir.starts_with("/tmp"), "{}", dir.display());
+    }
+
+    #[test]
+    fn a_control_folder_in_a_folder_others_can_reach_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("hostler-ssh-open-{}", std::process::id()));
+        let dir = root.join("ssh");
+        std::fs::create_dir_all(&root).unwrap();
+        // Another user's 0777 folder at the predictable name: no sharing, and no `ssh` made.
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o777)).unwrap();
+        let e = ensure_ssh_control_dir(&dir).unwrap_err().to_string();
+        assert!(e.contains("accessible by other users"), "{e}");
+        assert!(!dir.exists());
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        ensure_ssh_control_dir(&dir).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn the_control_folder_is_created_private_again_after_it_is_deleted() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("hostler-ssh-ctl-{}", std::process::id()));
+        let dir = root.join("ssh");
+        for _ in 0..2 {
+            ensure_ssh_control_dir(&dir).unwrap();
+            let mode = std::fs::metadata(&dir).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o700);
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+}
+
+#[cfg(all(test, windows))]
+mod ssh_control_windows_tests {
+    #[test]
+    fn a_windows_client_shares_no_connection() {
+        let paths = super::Paths::under(std::path::PathBuf::from(r"C:\Users\me\.hostler"), false);
+        assert_eq!(paths.ssh_control, None);
+    }
 }
 
 #[cfg(test)]

@@ -2,6 +2,7 @@
 //! `host = "local"`. Bounded in time and output; whatever was read before a timeout is kept (a
 //! power command's marker arrives before the connection dies).
 
+use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -28,6 +29,37 @@ pub const SSH_OPTIONS: &[&str] = &[
     "-o",
     "LogLevel=ERROR",
 ];
+
+/// `ssh`'s connection sharing: the first read of a host leaves a master connection behind, and
+/// the next reads use it instead of logging in again (a machine read every minute is 1 440
+/// logins a day in its sshd log otherwise). The default shares nothing.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Control(Vec<String>);
+
+impl Control {
+    /// Sockets in `dir`, which must exist (`paths::ensure_ssh_control_dir`). The master stays up
+    /// `interval_s + 60` s (at least 120) after its last use: a machine read every interval
+    /// keeps it, and one that is no longer read lets it go. A master already running keeps the
+    /// time it started with; a changed interval takes effect when it expires.
+    pub fn new(dir: &Path, interval_s: u32) -> Control {
+        // ssh expands `%` and `${…}` in the path and splits the option's text on quotes and
+        // backslashes: a folder with those goes without sharing rather than failing the read.
+        let plain = |c: char| !c.is_control() && !matches!(c, '"' | '\\' | '%' | '$');
+        let Some(dir) = dir.to_str().filter(|d| d.chars().all(plain)) else {
+            return Control::default();
+        };
+        let persist = interval_s.saturating_add(60).max(120);
+        Control(vec![
+            "-o".into(),
+            "ControlMaster=auto".into(),
+            "-o".into(),
+            // Quoted: the folder may hold a space. `%C` is a hash of the connection.
+            format!("ControlPath=\"{dir}/%C\""),
+            "-o".into(),
+            format!("ControlPersist={persist}"),
+        ])
+    }
+}
 
 #[derive(Clone, Debug, Default)]
 pub struct RunOutput {
@@ -68,6 +100,7 @@ pub async fn run_script(
     os: MachineOs,
     script: &str,
     timeout: Duration,
+    control: &Control,
 ) -> std::io::Result<RunOutput> {
     let (remote, stdin) = match os {
         MachineOs::Windows => (
@@ -90,7 +123,7 @@ pub async fn run_script(
             c.args(&remote[1..]);
             c
         }
-        Host::Ssh(destination) => ssh_command(destination, &remote.join(" ")),
+        Host::Ssh(destination) => ssh_command(destination, &remote.join(" "), control),
     };
     run(command, stdin, timeout).await
 }
@@ -100,8 +133,14 @@ pub async fn run_remote(
     destination: &str,
     command_line: &str,
     timeout: Duration,
+    control: &Control,
 ) -> std::io::Result<RunOutput> {
-    run(ssh_command(destination, command_line), None, timeout).await
+    run(
+        ssh_command(destination, command_line, control),
+        None,
+        timeout,
+    )
+    .await
 }
 
 /// Runs one command line here, through `sh -c` (PowerShell on Windows).
@@ -119,11 +158,15 @@ pub async fn run_here(command_line: &str, timeout: Duration) -> std::io::Result<
     run(command, None, timeout).await
 }
 
-fn ssh_command(destination: &str, remote: &str) -> Command {
+fn ssh_command(destination: &str, remote: &str, control: &Control) -> Command {
     let mut c = Command::new(ssh_program());
     // `--` ends ssh's options: a destination never reads as one (the config also refuses a
     // leading '-').
-    c.args(SSH_OPTIONS).arg("--").arg(destination).arg(remote);
+    c.args(SSH_OPTIONS)
+        .args(&control.0)
+        .arg("--")
+        .arg(destination)
+        .arg(remote);
     c
 }
 
@@ -280,6 +323,50 @@ mod tests {
         assert_eq!(encoded_command("dir"), "ZABpAHIA");
     }
 
+    #[test]
+    fn control_options_share_a_connection_for_one_interval_and_a_minute() {
+        let control = |dir: &str, interval| Control::new(Path::new(dir), interval).0.join(" ");
+        assert_eq!(
+            control("/home/me/.hostler/ssh", 60),
+            "-o ControlMaster=auto -o ControlPath=\"/home/me/.hostler/ssh/%C\" -o ControlPersist=120"
+        );
+        // The shortest interval still keeps two minutes; the longest, its interval and a minute.
+        assert!(control("/s", 15).ends_with("ControlPersist=120"));
+        assert!(control("/s", 300).ends_with("ControlPersist=360"));
+        assert!(control("/s", 3600).ends_with("ControlPersist=3660"));
+        // A space is quoted; characters ssh would expand or split on share nothing.
+        assert!(control("/Users/a b/ssh", 60).contains("ControlPath=\"/Users/a b/ssh/%C\""));
+        for bad in ["/a%b", "/a$HOME", "/a\"b", "/a\\b", "/a\nb"] {
+            assert_eq!(
+                Control::new(Path::new(bad), 60),
+                Control::default(),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_options_come_before_the_destination() {
+        let control = Control::new(Path::new("/s"), 60);
+        let command = ssh_command("host", "true", &control);
+        let args: Vec<_> = command
+            .as_std()
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        let at = |needle: &str| args.iter().position(|a| a == needle).unwrap();
+        assert!(at("ControlMaster=auto") < at("--"));
+        assert_eq!(&args[at("--") + 1..], ["host", "true"]);
+        // Nothing shared: exactly the options of every read.
+        let plain = ssh_command("host", "true", &Control::default());
+        assert!(
+            !plain
+                .as_std()
+                .get_args()
+                .any(|a| a.to_string_lossy().contains("Control"))
+        );
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn local_script_runs_and_times_out() {
@@ -288,6 +375,7 @@ mod tests {
             MachineOs::Linux,
             "echo one; echo two >&2; exit 3",
             Duration::from_secs(10),
+            &Control::default(),
         )
         .await
         .unwrap();
@@ -299,6 +387,7 @@ mod tests {
             MachineOs::Linux,
             "echo marker; sleep 30",
             Duration::from_millis(500),
+            &Control::default(),
         )
         .await
         .unwrap();
@@ -312,6 +401,7 @@ mod tests {
             MachineOs::Linux,
             "sleep 30 & echo $!; wait",
             Duration::from_millis(500),
+            &Control::default(),
         )
         .await
         .unwrap();

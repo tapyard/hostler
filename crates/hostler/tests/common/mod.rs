@@ -199,6 +199,18 @@ impl Home {
 impl Drop for Home {
     fn drop(&mut self) {
         let _ = self.hostler().args(["service", "stop", "--force"]).output();
+        // A home too long for a socket keeps ssh's sockets in `/tmp/hostler-<uid>-<hash>/ssh`
+        // (machines tests): remove that folder, and its parent when nothing else is in it.
+        if let Some(ssh) = Paths::under(self.home.clone(), true).ssh_control
+            && let Some(parent) = ssh.parent()
+            && parent.parent() == Some(Path::new("/tmp"))
+            && parent
+                .file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with("hostler-"))
+        {
+            let _ = std::fs::remove_dir_all(&ssh);
+            let _ = std::fs::remove_dir(parent);
+        }
     }
 }
 

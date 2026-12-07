@@ -53,6 +53,15 @@ macOS machine runs a `sh` script on stdin; a Windows machine runs PowerShell thr
 `-EncodedCommand` (OpenSSH Server's default shell may be `cmd` or PowerShell). The reads only
 read: `/proc`, `df`, `vm_stat`, `top`, `iostat`, CIM classes.
 
+On macOS and Linux the service also reuses one ssh connection per machine (`ControlMaster=auto`,
+`ControlPersist`), so a machine read every minute logs in once, not 1 440 times a day. The
+sockets are in `~/.hostler/ssh` (a private folder under `/tmp` when the home is too long for a
+socket path). The connection stays up for `interval` plus a minute (at least two) after its last
+use, and goes by itself once the service stops or the machine leaves the file; after a power
+action or a dropped network the next read opens a new one. `ssh` on Windows cannot share a
+connection, so a Windows host running hostler logs in for every read. The machine you read can be
+any system.
+
 ## Power
 
 | Action | Linux default | macOS default | Windows default |

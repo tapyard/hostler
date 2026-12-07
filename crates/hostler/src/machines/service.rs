@@ -5,7 +5,7 @@
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use tokio::sync::Notify;
@@ -354,6 +354,10 @@ pub struct MachinesService {
     /// Notified after every read is applied (`refresh` waits on reads already running).
     probed: Notify,
     probes: Arc<tokio::sync::Semaphore>,
+    /// Where ssh keeps the connections it shares between reads; unset: nothing is shared.
+    ssh_control: OnceLock<PathBuf>,
+    /// The last ssh-folder problem that was logged: logged again only when it changes.
+    ssh_problem: Mutex<Option<String>>,
 }
 
 fn not_found(name: &str) -> HostlerError {
@@ -381,9 +385,45 @@ impl MachinesService {
             kick: Notify::new(),
             probed: Notify::new(),
             probes: Arc::new(tokio::sync::Semaphore::new(PARALLEL_PROBES)),
+            ssh_control: OnceLock::new(),
+            ssh_problem: Mutex::new(None),
         });
         service.reload(false);
         service
+    }
+
+    /// Shares ssh connections between reads through sockets in `dir`; called once, at start.
+    pub fn share_ssh_connections(&self, dir: PathBuf) {
+        let _ = self.ssh_control.set(dir);
+    }
+
+    /// The ssh options for the next read or power command. The folder is checked each time:
+    /// one deleted while the service runs would fail every read. Whatever goes wrong here
+    /// costs only the sharing.
+    fn control(&self) -> run::Control {
+        let Some(dir) = self.ssh_control.get() else {
+            return run::Control::default();
+        };
+        if let Err(e) = crate::paths::ensure_ssh_control_dir(dir) {
+            let problem = format!("{e:#}");
+            if self.is_new_ssh_problem(Some(&problem)) {
+                tracing::warn!("machines: ssh connections are not shared: {problem}");
+            }
+            return run::Control::default();
+        }
+        self.is_new_ssh_problem(None);
+        run::Control::new(dir, self.lock().config.interval_s)
+    }
+
+    /// Whether `problem` differs from the last one seen (`None`: the folder is fine again).
+    fn is_new_ssh_problem(&self, problem: Option<&str>) -> bool {
+        let mut last = self
+            .ssh_problem
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let new = problem.is_some() && last.as_deref() != problem;
+        *last = problem.map(str::to_owned);
+        new
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
@@ -517,7 +557,7 @@ impl MachinesService {
         let (started, result) = {
             let _permit = self.probes.clone().acquire_owned().await;
             let started = now_ms();
-            (started, probe_machine(&spec).await)
+            (started, probe_machine(&spec, &self.control()).await)
         };
         let mut state = self.lock();
         let history = state.config.history as usize;
@@ -679,10 +719,11 @@ impl MachinesService {
         }
         let svc = self.clone();
         let action = req.action;
+        let control = self.control();
         let send = tokio::spawn(async move {
             let sent = match action {
-                PowerAction::Wake => power::wake(&spec).await,
-                other => power::send(&spec, other).await,
+                PowerAction::Wake => power::wake(&spec, &control).await,
+                other => power::send(&spec, other, &control).await,
             };
             svc.sent(&spec.name, action, since, &sent);
             sent.map(|message| PowerOutcome {
@@ -747,10 +788,19 @@ impl MachinesService {
 }
 
 /// One read of a machine: its script over ssh, then the parse.
-pub async fn probe_machine(spec: &MachineSpec) -> Result<MachineMetrics, String> {
-    let out = run::run_script(&spec.host, spec.os, probe::script(spec.os), PROBE_TIMEOUT)
-        .await
-        .map_err(|e| format!("cannot start ssh: {e}"))?;
+pub async fn probe_machine(
+    spec: &MachineSpec,
+    control: &run::Control,
+) -> Result<MachineMetrics, String> {
+    let out = run::run_script(
+        &spec.host,
+        spec.os,
+        probe::script(spec.os),
+        PROBE_TIMEOUT,
+        control,
+    )
+    .await
+    .map_err(|e| format!("cannot start ssh: {e}"))?;
     if out.timed_out {
         return Err(format!("no answer within {} s", PROBE_TIMEOUT.as_secs()));
     }
@@ -773,6 +823,16 @@ mod tests {
     use crate::contract::machines::{DiskUsage, MachineOs};
     use crate::contract::wire::Event;
     use crate::service::events::TestEvents;
+
+    #[test]
+    fn an_ssh_folder_problem_is_logged_once_until_it_changes_or_clears() {
+        let (_dir, svc, _rx) = service("");
+        assert!(svc.is_new_ssh_problem(Some("a")));
+        assert!(!svc.is_new_ssh_problem(Some("a")));
+        assert!(svc.is_new_ssh_problem(Some("b")));
+        assert!(!svc.is_new_ssh_problem(None));
+        assert!(svc.is_new_ssh_problem(Some("b")));
+    }
 
     fn spec(always_on: bool) -> MachineSpec {
         MachineSpec {
