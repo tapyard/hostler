@@ -1,0 +1,11 @@
+{
+  "id": 80,
+  "method": "machines.thresholds",
+  "params": {
+    "alert": "on",
+    "disk_percent": 95,
+    "machine": "vps1",
+    "mount": "/",
+    "reset": false
+  }
+}

@@ -13,6 +13,9 @@ import Testing
             asked += 1
             return answer
         }
+        func chooseArchive(message: String) async -> URL? { nil }
+        func chooseSaveLocation(message: String, defaultName: String) async -> URL? { nil }
+        func moveToTrash(_ url: URL) async -> Bool { false }
     }
 
     @MainActor struct Fixture {
@@ -183,6 +186,99 @@ import Testing
         for line in f.gate.log.lines {
             #expect(!line.contains("marker-5512"))
             #expect(!line.contains("correct horse"))
+        }
+    }
+
+    // MARK: - P7d: two forms, Remember, Touch ID (R2.1, R2.6)
+
+    @Test func twoInstancesAreIndependent() async throws {
+        let f = TouchIDFixture()
+        let window = UnlockController(client: f.base.client, limit: f.base.limit,
+                                      openPanel: NoPanel(), log: f.base.log, touchID: f.touchID)
+        f.unlock.password.text = "typed in the popover"
+        window.password.text = "typed in the window"
+        window.reset()
+        #expect(window.password.isEmpty)
+        #expect(f.unlock.password.text == "typed in the popover")
+        #expect(f.unlock.limit === window.limit)
+    }
+
+    @Test func rememberSavesOnlyOnSuccess() async throws {
+        let f = TouchIDFixture(saved: nil)
+        f.unlock.remember = true
+        f.unlock.password.text = "wrong"
+        #expect(await f.unlock.unlock(create: false) == false)
+        #expect(f.keychain.saves.isEmpty)
+        #expect(f.unlock.remember)
+        f.unlock.password.text = "correct horse"
+        #expect(await f.unlock.unlock(create: false))
+        #expect(f.keychain.saves == [TouchIDFixture.home])
+        #expect(f.keychain.items[TouchIDFixture.home] == SecretText("correct horse"))
+        #expect(!f.unlock.remember)
+        // Off: nothing is saved.
+        let g = TouchIDFixture(saved: nil)
+        g.unlock.password.text = "correct horse"
+        #expect(await g.unlock.unlock(create: false))
+        #expect(g.keychain.saves.isEmpty)
+    }
+
+    @Test func rememberAfterCreateToo() async throws {
+        let f = TouchIDFixture(saved: nil)
+        f.unlock.remember = true
+        f.unlock.password.text = "new one"
+        f.unlock.confirmation.text = "new one"
+        #expect(await f.unlock.unlock(create: true))
+        #expect(f.keychain.items[TouchIDFixture.home] == SecretText("new one"))
+    }
+
+    @Test func touchIDSuccessSendsUnlock() async throws {
+        let f = TouchIDFixture()
+        f.unlock.isFormOpen = true
+        #expect(await f.unlock.unlockWithTouchID())
+        let sent = try #require(await f.transport.calls.last)
+        guard case .secretsUnlock(let unlock) = sent else { Issue.record("\(sent)"); return }
+        #expect(unlock.password == SecretText("correct horse"))
+        #expect(unlock.create == false)
+        #expect(!f.unlock.isFormOpen)
+        #expect(f.keychain.reads.map(\.reason) == [TouchIDUnlock.unlockReason])
+    }
+
+    @Test func aCancelSendsNothingAndKeepsTheItem() async {
+        let f = TouchIDFixture()
+        f.keychain.readFailure = .cancelled
+        #expect(await f.unlock.unlockWithTouchID() == false)
+        #expect(await f.transport.calls.isEmpty)
+        #expect(f.keychain.deletes.isEmpty)
+        #expect(f.unlock.error == nil)
+    }
+
+    @Test func aWrongKeyDeletesTheItemAndShowsTheText() async {
+        let f = TouchIDFixture(saved: "an old password")
+        #expect(await f.unlock.unlockWithTouchID() == false)
+        #expect(f.keychain.deletes == [TouchIDFixture.home])
+        #expect(f.unlock.error == .savedPasswordRemoved)
+        #expect(!f.touchID.isOffered)
+    }
+
+    @Test func anUnreadableKeyFileOrACorruptDatabaseKeepsTheItem() async {
+        for reason in ["key_file_unreadable", "corrupt"] {
+            let f = TouchIDFixture()
+            await f.transport.queue(.service(HostlerError(
+                code: .unlockFailed, message: "the database cannot be opened",
+                details: .object(["reason": .string(reason)]), recovery: nil)), for: .secretsUnlock)
+            #expect(await f.unlock.unlockWithTouchID() == false)
+            #expect(f.keychain.deletes.isEmpty, "\(reason)")
+            #expect(f.unlock.error != .savedPasswordRemoved, "\(reason)")
+        }
+    }
+
+    @Test func notOfferedWithoutTheSignedAppOrTheKeychain() async {
+        for availability in [KeychainAvailability.needsSignedApp, .unavailable(-25291)] {
+            let f = TouchIDFixture(availability: availability)
+            #expect(f.unlock.touchID?.isOffered == false)
+            #expect(await f.unlock.unlockWithTouchID() == false)
+            #expect(f.keychain.reads.isEmpty)
+            #expect(await f.transport.calls.isEmpty)
         }
     }
 }

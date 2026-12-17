@@ -10,6 +10,8 @@ import Foundation
     public enum Owner: Hashable, Sendable, CaseIterable {
         case main
         case settings
+        /// The About window (P7d R3).
+        case about
     }
 
     public private(set) var owners: Set<Owner> = []

@@ -24,10 +24,13 @@ let contractFixtureNames: [String] = [
     "answer.DeviceRemoved.json",
     "answer.DevicesSnapshot.json",
     "answer.DoctorReport.json",
+    "answer.ExportOutcome.json",
     "answer.ForgetRecord.json",
     "answer.HeavyHistoryItemList.json",
     "answer.HelloReply.json",
+    "answer.ImportArchiveOutcome.json",
     "answer.ImportOutcome.json",
+    "answer.ImportPreview.json",
     "answer.InstallEventList.json",
     "answer.MachinesSnapshot.json",
     "answer.MaterializedAccount.json",
@@ -59,6 +62,7 @@ let contractFixtureNames: [String] = [
     "answer.ToolStatus.json",
     "answer.UnlockOutcome.json",
     "answer.Unshared.json",
+    "answer.UpdateStatus.json",
     "answer.WorkspaceInfo.json",
     "answer.WorkspaceInfoList.json",
     "envelope.Claim.json",
@@ -119,6 +123,7 @@ let contractFixtureNames: [String] = [
     "event.resync.json",
     "event.secrets.lock_changed.json",
     "event.secrets.request_changed.json",
+    "event.service.update_changed.json",
     "frame.error.json",
     "frame.event.json",
     "frame.response.json",
@@ -168,9 +173,11 @@ let contractFixtureNames: [String] = [
     "request.heavy.stop.json",
     "request.heavy.withdraw.json",
     "request.hello.json",
+    "request.machines.main_disk.json",
     "request.machines.power.json",
     "request.machines.refresh.json",
     "request.machines.snapshot.json",
+    "request.machines.thresholds.json",
     "request.project.approve.json",
     "request.project.list.json",
     "request.project.resolve.json",
@@ -191,13 +198,18 @@ let contractFixtureNames: [String] = [
     "request.secret.set.json",
     "request.secret.share.json",
     "request.secret.unshare.json",
+    "request.secrets.export.json",
+    "request.secrets.import_archive.json",
+    "request.secrets.import_preview.json",
     "request.secrets.lock.json",
     "request.secrets.prove.json",
+    "request.secrets.recreate.json",
     "request.secrets.remove_preserved.json",
     "request.secrets.status.json",
     "request.secrets.unlock.json",
     "request.service.shutdown.json",
     "request.service.status.json",
+    "request.service.update_check.json",
     "request.status.overview.json",
     "request.workspace.list.json",
     "request.workspace.resolve.json",
@@ -241,10 +253,13 @@ func reencodeContractFixture(_ name: String, _ data: Data) throws -> Data? {
     case "answer.DeviceRemoved.json": try reencode(DeviceRemoved.self, data)
     case "answer.DevicesSnapshot.json": try reencode(DevicesSnapshot.self, data)
     case "answer.DoctorReport.json": try reencode(DoctorReport.self, data)
+    case "answer.ExportOutcome.json": try reencode(ExportOutcome.self, data)
     case "answer.ForgetRecord.json": try reencode(ForgetRecord.self, data)
     case "answer.HeavyHistoryItemList.json": try reencode([HeavyHistoryItem].self, data)
     case "answer.HelloReply.json": try reencode(HelloReply.self, data)
+    case "answer.ImportArchiveOutcome.json": try reencode(ImportArchiveOutcome.self, data)
     case "answer.ImportOutcome.json": try reencode(ImportOutcome.self, data)
+    case "answer.ImportPreview.json": try reencode(ImportPreview.self, data)
     case "answer.InstallEventList.json": try reencode([InstallEvent].self, data)
     case "answer.MachinesSnapshot.json": try reencode(MachinesSnapshot.self, data)
     case "answer.MaterializedAccount.json": try reencode(MaterializedAccount.self, data)
@@ -276,6 +291,7 @@ func reencodeContractFixture(_ name: String, _ data: Data) throws -> Data? {
     case "answer.ToolStatus.json": try reencode(ToolStatus.self, data)
     case "answer.UnlockOutcome.json": try reencode(UnlockOutcome.self, data)
     case "answer.Unshared.json": try reencode(Unshared.self, data)
+    case "answer.UpdateStatus.json": try reencode(UpdateStatus.self, data)
     case "answer.WorkspaceInfo.json": try reencode(WorkspaceInfo.self, data)
     case "answer.WorkspaceInfoList.json": try reencode([WorkspaceInfo].self, data)
     case "envelope.Claim.json": try reencode(Envelope<Claim>.self, data)

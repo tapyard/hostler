@@ -65,6 +65,7 @@ struct MainWindow: View {
     let model: AppModel
     let store: HostlerStore?
 
+    @Environment(\.openWindow) private var openWindow
     @State private var section: WindowSection? = .allDevices
     @SceneStorage("window.device") private var selectedDeviceID: String?
     @SceneStorage("window.machine") private var selectedMachine: String?
@@ -81,7 +82,10 @@ struct MainWindow: View {
             detail
         }
         .navigationSplitViewStyle(.balanced)
-        .onAppear { followRequestedSection() }
+        .onAppear {
+            model.openAboutWindow = { [openWindow] in openWindow(id: WindowID.about) }
+            followRequestedSection()
+        }
         .onChange(of: model.requestedSection) { followRequestedSection() }
     }
 
@@ -113,10 +117,12 @@ struct MainWindow: View {
                     runner: model.env.commandRunner, cliExecutable: store.model.service?.exe))
             case .accounts:
                 AccountsView(store: store, actions: secretsActions(store),
-                             requests: model.requests, reveal: model.reveal)
+                             requests: model.requests, reveal: model.reveal,
+                             secrets: WindowSecrets(model))
             case .secrets:
                 SecretsView(store: store, actions: secretsActions(store),
-                            requests: model.requests, reveal: model.reveal)
+                            requests: model.requests, reveal: model.reveal,
+                            secrets: WindowSecrets(model))
             case .projects:
                 ProjectsView(store: store, actions: ProjectsActions(client: client),
                              doctor: actions)
@@ -157,7 +163,9 @@ enum SectionRouting {
         case .machine(let name):
             machine = name
             section = .machines
-        case .popover:
+        case .secrets:
+            section = .secrets
+        case .popover, .about:
             break
         }
     }

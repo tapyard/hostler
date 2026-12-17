@@ -105,6 +105,34 @@ import Testing
         #expect(machine.model.seizures.map(\.id) == ["s1"])
     }
 
+    @Test func updateEventsFollowRevisionAcrossCutoverAndLive() {
+        let first = UpdateStatus(revision: 1, enabled: true, current: "0.0.8", available: false)
+        var second = first
+        second.revision = 2
+        var latest = second
+        latest.revision = 3
+        latest.enabled = false
+
+        var machine = reading()
+        _ = machine.handle(.event(Mk.held(13, .serviceUpdateChanged(first))))
+        _ = machine.handle(.event(Mk.held(14, .serviceUpdateChanged(second))))
+        #expect(machine.hold.count == 1)
+        var reads = Mk.reads(seq: 12)
+        reads.service.update = latest
+        _ = machine.handle(.readsSucceeded(generation: 1, reads))
+        #expect(machine.model.update == latest)
+        #expect(Set(machine.model.seqs.keys) == Set(SnapshotKind.allCases))
+
+        var fresh = live()
+        _ = fresh.handle(.event(Mk.held(15, .serviceUpdateChanged(first))))
+        #expect(fresh.lastEventApplied)
+        #expect(fresh.model.update == first)
+        _ = fresh.handle(.event(Mk.held(16, .serviceUpdateChanged(latest))))
+        #expect(fresh.model.update == latest)
+        _ = fresh.handle(.event(Mk.held(17, .serviceUpdateChanged(latest))))
+        #expect(!fresh.lastEventApplied)
+    }
+
     // MARK: Live
 
     @Test func afterTheCutoverAnOlderSnapshotEventIsIgnored() {

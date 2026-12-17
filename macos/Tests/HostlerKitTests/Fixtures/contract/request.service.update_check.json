@@ -1,0 +1,8 @@
+{
+  "id": 86,
+  "method": "service.update_check",
+  "params": {
+    "enabled": true,
+    "now": true
+  }
+}

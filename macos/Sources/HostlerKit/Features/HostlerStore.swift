@@ -47,6 +47,32 @@ public final class HostlerStore {
 
     public var notificationSettings: NotificationSettings
 
+    /// `service.status` of the service run the store follows. `nil` from a new run's hello
+    /// until its cutover, while the model still holds the previous run's status (its pid,
+    /// version and executable are no longer true).
+    public var currentService: ServiceStatus? {
+        guard let service = model.service, service.instance == model.instance else { return nil }
+        return service
+    }
+
+    /// The update check's state (P7d R4) for the current service run: the newer of the
+    /// model's (`service.status`, the `service.update_changed` event) and the last
+    /// `service.update_check` answer of this run, by `revision` (which restarts with each run).
+    /// An answer may predate the check it started; the event brings the result.
+    public var update: UpdateStatus? {
+        guard currentService != nil else { return nil }
+        guard let answer = updateAnswer, answer.instance == model.instance,
+              model.update.map({ answer.status.revision > $0.revision }) ?? true
+        else { return model.update }
+        return answer.status
+    }
+
+    /// An answer carries no event when nothing but `checked_at_ms` changed, so it is kept.
+    private var updateAnswer: (instance: String?, status: UpdateStatus)?
+
+    /// Where the last notified update version is kept (the app sets `DefaultsUpdateNotices`).
+    @ObservationIgnored public var updateNotices: any UpdateNoticeRemembering = MemoryUpdateNotices()
+
     public var syncState: SyncState {
         switch machine.phase {
         case .offline: return .offline(since: offlineSince)
@@ -82,6 +108,7 @@ public final class HostlerStore {
 
     // MARK: Dependencies
 
+    public let home: String
     @ObservationIgnored private let client: HostlerClient
     @ObservationIgnored private let clock: any WallClock
     @ObservationIgnored private let notifier: any Notifying
@@ -103,10 +130,12 @@ public final class HostlerStore {
                 notifier: any Notifying = SilentNotifier(),
                 gitHead: any GitHeadReading = FileGitHead(),
                 settings: NotificationSettings = NotificationSettings(),
+                home: String = "",
                 sleep: @escaping @Sendable (Duration) async -> Void = { duration in
                     try? await Task.sleep(for: duration)
                 }) {
         self.client = client
+        self.home = home
         self.clock = clock
         self.notifier = notifier
         self.gitHead = gitHead
@@ -220,6 +249,34 @@ public final class HostlerStore {
         var task: Task<Void, Never>?
     }
 
+    // MARK: The update check (P7d R4)
+
+    /// Settings' "Check for updates once a day".
+    public func setUpdateCheck(enabled: Bool) async -> HostlerAppError? {
+        await updateCheck(UpdateCheckRequest(enabled: enabled, now: false))
+    }
+
+    /// About's Check Now.
+    public func checkForUpdatesNow() async -> HostlerAppError? {
+        await updateCheck(UpdateCheckRequest(enabled: nil, now: true))
+    }
+
+    private func updateCheck(_ request: UpdateCheckRequest) async -> HostlerAppError? {
+        let instance = model.instance
+        do throws(HostlerCallError) {
+            let status = try await client.serviceUpdateCheck(request)
+            // Overlapping calls may answer out of order: the higher revision stays.
+            let older = updateAnswer.map { $0.instance == instance && $0.status.revision > status.revision }
+            if instance == model.instance, older != true {
+                updateAnswer = (instance, status)
+                evaluateNotifications()
+            }
+            return nil
+        } catch {
+            return HostlerAppError(call: error)
+        }
+    }
+
     // MARK: Branches
 
     /// Re-reads every workspace's branch (on a projects change and on window focus).
@@ -331,7 +388,8 @@ public final class HostlerStore {
         case .claimsSeized(let record):
             // A seizure of hostler's own claims notifies from its history rows (R1-2).
             if record.fromKind != .foreign { requestHistories(queue: false, claims: true) }
-        case .devicesChanged, .devicesInstalled, .accountsRequestChanged, .machinesChanged, .resync:
+        case .devicesChanged, .devicesInstalled, .accountsRequestChanged, .machinesChanged,
+             .serviceUpdateChanged, .resync:
             break
         }
         evaluateNotifications()
@@ -347,6 +405,37 @@ public final class HostlerStore {
         lastFacts = facts
         self.notified = notified
         for note in notes { notifier.post(note) }
+        if let updates = notifier as? any UpdateNotifying {
+            updates.whenPermissionKnown { [weak self] in self?.evaluateUpdateNotice() }
+        } else {
+            evaluateUpdateNotice()
+        }
+    }
+
+    @ObservationIgnored private var postingUpdate = false
+
+    private func evaluateUpdateNotice() {
+        guard isLive, !postingUpdate else { return }
+        let (notice, version) = NotificationRules.updateNotice(
+            update, lastNotified: updateNotices.notifiedVersion(home: home),
+            settings: notificationSettings)
+        guard let version else { return }
+        guard let notice, let updates = notifier as? any UpdateNotifying else {
+            if let notice { notifier.post(notice) }
+            updateNotices.remember(version, home: home)
+            return
+        }
+
+        // A tick can arrive while Notification Center is still accepting the request.
+        postingUpdate = true
+        updates.postUpdate(notice) { [weak self] consumed in
+            guard let self else { return }
+            postingUpdate = false
+            if consumed, NotificationRules.isNewerVersion(version, than: updateNotices.notifiedVersion(home: home)) {
+                updateNotices.remember(version, home: home)
+            }
+            if update?.latest != version { evaluateUpdateNotice() }
+        }
     }
 
     // MARK: History refresh (a task or claim ended while live)
@@ -439,19 +528,20 @@ extension HostlerAppError {
         case .secretsLocked:
             if case .string("missing")? = service.details["state"] {
                 return .service(message: String(localized:
-                    "No secrets database exists yet. Create one in hostler's menu bar panel."),
+                    "No secrets database exists yet. Create one in the Secrets section or the menu bar panel."),
                     recovery: nil)
             }
             return .service(message: String(localized:
-                "The secrets database is locked. Unlock it in hostler's menu bar panel."),
+                "The secrets database is locked. Unlock it in the Secrets section or the menu bar panel."),
                 recovery: nil)
-        case .unlockFailed:
+        case .unlockFailed where service.details["reason"] == nil:
+            // A wrong key only: an unreadable key file or a damaged database says why itself.
             return .service(message: String(localized: "Wrong master password or key file."),
                             recovery: String(localized: "Check the password and the key file, then try again."))
         default:
             if let recovery = service.recovery, recovery.contains("hostler unlock") {
                 return .service(message: service.message,
-                                recovery: String(localized: "Unlock it in hostler's menu bar panel."))
+                                recovery: String(localized: "Unlock it in the Secrets section or the menu bar panel."))
             }
             return .service(message: service.message, recovery: service.recovery)
         }

@@ -189,6 +189,8 @@ pub struct ServiceStatus {
     /// (`std::env::current_exe()`); the app runs the CLI from it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exe: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update: Option<super::updates::UpdateStatus>,
 }
 
 /// An accepted `service.shutdown`'s answer (`{"stopping": true}`).

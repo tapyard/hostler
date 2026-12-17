@@ -10,6 +10,10 @@ import Observation
 /// (`SecretEntry.take()`), and a failure leaves nothing typed behind. The service's limit on
 /// guessing (`ProofLimit`, shared with the person gate) is honoured: nothing is sent while its
 /// wait runs.
+///
+/// P7d (R2.1, R2.6): the popover and the main window each have their own instance, so nothing
+/// typed is shared between them; both share the app's `TouchIDUnlock`, which saves the password
+/// after an unlock or create with `remember` on and unlocks with it.
 @MainActor
 @Observable
 public final class UnlockController {
@@ -19,6 +23,8 @@ public final class UnlockController {
     /// The chosen key file's path; `nil` uses the remembered one, if any.
     public private(set) var keyFile: String?
     public var forgetKeyFile = false
+    /// "Save the password in the Keychain and unlock with Touch ID": off by default; saved only after a success.
+    public var remember = false
     /// The popover shows the form inline while this is set (it survives the key-file chooser,
     /// which closes the popover).
     public var isFormOpen = false
@@ -26,15 +32,18 @@ public final class UnlockController {
     public private(set) var isWorking = false
     public private(set) var error: HostlerAppError?
     public let limit: ProofLimit
+    /// The app's Touch ID; `nil` offers none.
+    public let touchID: TouchIDUnlock?
 
     @ObservationIgnored private let client: HostlerClient
     @ObservationIgnored private let openPanel: any OpenPanelPresenting
     @ObservationIgnored private let log: any ValuesLogging
 
     public init(client: HostlerClient, limit: ProofLimit, openPanel: any OpenPanelPresenting,
-                log: any ValuesLogging) {
+                log: any ValuesLogging, touchID: TouchIDUnlock? = nil) {
         self.client = client
         self.limit = limit
+        self.touchID = touchID
         self.openPanel = openPanel
         self.log = log
     }
@@ -55,6 +64,7 @@ public final class UnlockController {
     public func unlock(create: Bool) async -> Bool {
         guard !isWorking else { return false }
         error = nil
+        touchID?.clearMessage()
         guard !limit.isWaiting else {
             clearFields()
             return false
@@ -86,11 +96,33 @@ public final class UnlockController {
             return false
         }
         log.event("unlock: done")
-        clearFields()
-        keyFile = nil
-        forgetKeyFile = false
-        isFormOpen = false
+        if remember, let touchID { touchID.remember(typed) }
+        succeeded()
         return true
+    }
+
+    /// "Unlock with Touch ID": the saved password, read after Touch ID, sent as `secrets.unlock`.
+    /// A cancel sends nothing; a wrong key removes the item and says so (R2.6). `true` on success.
+    public func unlockWithTouchID() async -> Bool {
+        guard !isWorking, let touchID else { return false }
+        error = nil
+        isWorking = true
+        defer { isWorking = false }
+        switch await touchID.unlock() {
+        case .done:
+            succeeded()
+            return true
+        case .skipped:
+            // Unlocked meanwhile by someone else: the form has nothing left to do.
+            clearFields()
+            isFormOpen = false
+            return false
+        case .cancelled, .limited:
+            return false
+        case .failed(let error):
+            self.error = error
+            return false
+        }
     }
 
     /// Locks the database (the popover asked for confirmation first). `true` on success.
@@ -112,6 +144,14 @@ public final class UnlockController {
     public func reset() {
         clearFields()
         error = nil
+    }
+
+    private func succeeded() {
+        clearFields()
+        keyFile = nil
+        forgetKeyFile = false
+        remember = false
+        isFormOpen = false
     }
 
     private func clearFields() {

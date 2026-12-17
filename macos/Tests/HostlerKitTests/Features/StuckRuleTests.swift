@@ -266,6 +266,44 @@ import Testing
         #expect(notified.count == 1)
     }
 
+    /// P7d R2.2b: a kept `replaced-*` file that appears while the app runs notifies once, with
+    /// the file's name only; the files known at the first read are a baseline.
+    @Test func aNewReplacedFileNotifiesOnce() {
+        let kept = "~/.hostler/hostler.kdbx.replaced-20261217T101500Z"
+        var first = baseline()
+        first.secrets?.replacedFiles = [kept]
+        // The first read: a baseline.
+        let (atStart, known) = NotificationRules.evaluate(
+            old: NotificationFacts(), new: facts(first), settings: NotificationSettings(),
+            notified: NotifiedSubjects())
+        #expect(atStart.isEmpty)
+        #expect(known.contains("replaced:\(kept)"))
+
+        var next = first
+        let newer = "~/.hostler/hostler.kdbx.replaced-20261217T120000Z"
+        next.secrets?.replacedFiles = [kept, newer]
+        let (notes, notified) = NotificationRules.evaluate(
+            old: facts(first), new: facts(next), settings: NotificationSettings(), notified: known)
+        #expect(notes.map(\.id) == ["replaced:\(newer)"])
+        #expect(notes.first?.kind == .databaseReplaced)
+        #expect(notes.first?.target == .secrets)
+        #expect(notes.first?.title == "The secrets database was replaced")
+        #expect(notes.first?.body == "The old one is kept as hostler.kdbx.replaced-20261217T120000Z. If you did not do this, check which program did.")
+        let (again, _) = NotificationRules.evaluate(
+            old: facts(next), new: facts(next), settings: NotificationSettings(), notified: notified)
+        #expect(again.isEmpty)
+
+        // Turned off: recorded, not posted.
+        var off = NotificationSettings()
+        off.databaseReplaced = false
+        var third = next
+        third.secrets?.replacedFiles = [kept, newer, "~/.hostler/hostler.kdbx.replaced-x-2"]
+        let (gated, gatedNotified) = NotificationRules.evaluate(
+            old: facts(next), new: facts(third), settings: off, notified: notified)
+        #expect(gated.isEmpty)
+        #expect(gatedNotified.contains("replaced:~/.hostler/hostler.kdbx.replaced-x-2"))
+    }
+
     @Test func settingsRoundTripAsJSON() throws {
         var settings = NotificationSettings()
         settings.newDevice = false

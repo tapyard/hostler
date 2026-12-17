@@ -35,18 +35,22 @@ import HostlerKit
     }
 
     @Test func theMethodTableIsRusts() {
-        #expect(HostlerMethod.allCases.count == 79)
+        #expect(HostlerMethod.allCases.count == 86)
         #expect(HostlerMethod.secretsUnlock.spec.timeout == .milliseconds(120_000))
         #expect(HostlerMethod.devicesShow.spec.timeout == .milliseconds(10_000))
         #expect(HostlerMethod.queueSnapshot.spec.timeout == .seconds(5))
         let gated = HostlerMethod.allCases.filter { $0.spec.gated }
-        #expect(gated == [.secretReveal, .accountReveal, .secretsRemovePreserved, .accountDecline, .accountAnswer, .heavyStop])
+        #expect(gated == [.secretReveal, .accountReveal, .secretsRemovePreserved, .accountDecline, .accountAnswer, .heavyStop, .secretsExport])
         let valueAnswers = HostlerMethod.allCases.filter { $0.spec.sensitiveAnswer }
         #expect(valueAnswers == [.secretMaterialize, .accountMaterialize, .secretReveal, .accountReveal])
         #expect(!HostlerMethod.secretMaterialize.spec.app)
         #expect(!HostlerMethod.accountMaterialize.spec.app)
         #expect(!HostlerMethod.serviceShutdown.spec.app)
-        #expect(HostlerMethod.secretsProve.spec.sensitiveRequest)
+        #expect(HostlerMethod.serviceUpdateCheck.spec.timeout == .seconds(30))
+        for method in [HostlerMethod.secretsProve, .secretsRecreate, .secretsExport,
+                       .secretsImportPreview, .secretsImportArchive] {
+            #expect(method.spec.sensitiveRequest)
+        }
     }
 
     @Test func everyRequestNamesItsMethod() throws {

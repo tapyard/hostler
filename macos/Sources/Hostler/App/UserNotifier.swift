@@ -86,8 +86,15 @@ final class DefaultsNotificationSettings: NotificationSettingsStoring {
 /// - A click opens its target through `onOpen` (`AppModel.open(_:)`).
 @MainActor
 @Observable
-final class UserNotifier: Notifying {
-    private(set) var permission: NotificationPermission = .unknown
+final class UserNotifier: UpdateNotifying {
+    private(set) var permission: NotificationPermission = .unknown {
+        didSet {
+            guard permission != .unknown else { return }
+            let evaluate = afterPermissionRead
+            afterPermissionRead = nil
+            evaluate?()
+        }
+    }
     var settings: NotificationSettings {
         didSet {
             guard settings != oldValue else { return }
@@ -103,6 +110,7 @@ final class UserNotifier: Notifying {
     @ObservationIgnored private let center: any UserNotificationCentering
     @ObservationIgnored private let store: any NotificationSettingsStoring
     @ObservationIgnored private var started = false
+    @ObservationIgnored private var afterPermissionRead: (@MainActor () -> Void)?
 
     init(center: any UserNotificationCentering, store: any NotificationSettingsStoring) {
         self.center = center
@@ -138,13 +146,36 @@ final class UserNotifier: Notifying {
         }
     }
 
+    func whenPermissionKnown(_ evaluate: @escaping @MainActor () -> Void) {
+        if permission == .unknown {
+            afterPermissionRead = evaluate
+        } else {
+            evaluate()
+        }
+    }
+
+    func postUpdate(_ notice: AppNotification, consumed: @escaping @MainActor (Bool) -> Void) {
+        guard permission == .allowed, settings.allows(notice.kind) else {
+            // As for other kinds, a denial or an open prompt skips the notice permanently.
+            consumed(true)
+            return
+        }
+        submit(notice, completion: consumed)
+    }
+
     func post(_ notification: AppNotification) {
         guard permission == .allowed, settings.allows(notification.kind) else { return }
+        submit(notification)
+    }
+
+    private func submit(_ notification: AppNotification, completion: (@MainActor (Bool) -> Void)? = nil) {
         Task { [center] in
             do {
                 try await center.add(notification)
+                completion?(true)
             } catch {
                 Log.app.error("a notification was not posted")
+                completion?(false)
             }
         }
     }
@@ -254,6 +285,8 @@ enum NotificationTargetCoding {
         switch target {
         case .popover: "popover"
         case .queue: "queue"
+        case .secrets: "secrets"
+        case .about: "about"
         case .device(let id): "device:\(id.rawValue)"
         case .machine(let name): "machine:\(name)"
         }
@@ -263,6 +296,8 @@ enum NotificationTargetCoding {
         switch text {
         case "popover": return .popover
         case "queue": return .queue
+        case "secrets": return .secrets
+        case "about": return .about
         default:
             if text.hasPrefix("machine:") {
                 return .machine(String(text.dropFirst("machine:".count)))

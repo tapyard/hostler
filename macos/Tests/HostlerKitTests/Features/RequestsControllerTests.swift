@@ -97,7 +97,7 @@ import Testing
         f.requests.entry(card, field: "value").text = "sk"
         #expect(await f.requests.store(card, projects: Fixture.projects) == false)
         #expect(f.requests.errors["s-1"] == .service(
-            message: "The secrets database is locked. Unlock it in hostler's menu bar panel.",
+            message: "The secrets database is locked. Unlock it in the Secrets section or the menu bar panel.",
             recovery: nil))
         #expect(f.requests.entry(card, field: "value").isEmpty)
     }

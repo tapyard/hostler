@@ -9,7 +9,12 @@ enum AppRoot {
     /// The launch hooks exist in Debug builds only (lead ruling P5-L5, R1-2): `LaunchOptions`
     /// compiles them in Debug and nowhere else.
     static let launch = LaunchOptions(environment: ProcessInfo.processInfo.environment)
-    static let model = AppModel(env: .live(launch: launch))
+    static let model: AppModel = {
+        let model = AppModel(env: .live(launch: launch))
+        // The update notice's memory lives in the app's defaults, per home (P7d R4).
+        model.store?.updateNotices = DefaultsUpdateNotices()
+        return model
+    }()
 }
 
 /// the reference app's `AppDelegate` (its app file), with hostler's launch rules:
@@ -120,11 +125,25 @@ struct HostlerApp: App {
                 .frame(minWidth: 1100, minHeight: 620)
                 .personGateSheet(model.gate)
                 .onAppear { model.dockIcon.open(.main) }
-                .onDisappear { model.dockIcon.close(.main) }
+                .onDisappear {
+                    model.mainWindowClosed()
+                    model.dockIcon.close(.main)
+                }
         }
         .defaultSize(width: 1100, height: 720)
         // Debug builds only: Debug › Reveal Popover (P5-L6). Empty in Release.
-        .commands { DebugCommands(model: model) }
+        .commands {
+            DebugCommands(model: model)
+            AboutCommands()
+        }
+
+        // P7d R3: About hostler, from the popover and the app menu.
+        Window(String(localized: "About hostler", table: "About"), id: WindowID.about) {
+            AboutView(model: model)
+                .onAppear { model.dockIcon.open(.about) }
+                .onDisappear { model.dockIcon.close(.about) }
+        }
+        .windowResizability(.contentSize)
 
         // `Settings` alone could resolve to a type of ours later, so qualify the scene.
         SwiftUI.Settings {

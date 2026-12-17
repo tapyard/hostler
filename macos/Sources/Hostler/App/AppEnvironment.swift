@@ -26,6 +26,8 @@ struct AppEnvironment {
     var sleeper: any Sleeping
     /// The running app's bundle: where it is decides whether it can open at login (F-9).
     var appURL: URL
+    /// P7d: where the master password is kept for Touch ID (R2.6); a fake in tests.
+    var keychain: any MasterPasswordStoring
 
     @MainActor
     static func live(launch: LaunchOptions) -> AppEnvironment {
@@ -46,6 +48,7 @@ struct AppEnvironment {
             loginItem: MainAppLoginItem(),
             clock: SystemClock(),
             sleeper: TaskSleeper(),
-            appURL: Bundle.main.bundleURL)
+            appURL: Bundle.main.bundleURL,
+            keychain: MasterPasswordKeychain())
     }
 }

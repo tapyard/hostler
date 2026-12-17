@@ -5,12 +5,17 @@ import SwiftUI
 /// ones stored in the database, each with its purpose, its fields (set or missing) and its
 /// holder. Set a field, reveal every field, remove a field or the account, and answer this
 /// project's pending account requests.
+///
+/// P7d (R2.1): the window's unlock / create form above the project gate, as in Secrets; the
+/// rows are read again after an import (P-11).
 struct AccountsView: View {
     let store: HostlerStore
     let actions: SecretsActions
     let requests: RequestsController
     let reveal: RevealController
+    let secrets: WindowSecrets
 
+    @State private var sheet: SecretsSheet?
     @State private var projectID: String?
     /// Each project's `account.list` read, keyed by project id (fix r1-2): a project's rows and
     /// actions wait for a read of that project, and a late answer for another one is dropped.
@@ -20,11 +25,12 @@ struct AccountsView: View {
     @State private var failure: ActionFailure?
 
     init(store: HostlerStore, actions: SecretsActions, requests: RequestsController,
-         reveal: RevealController) {
+         reveal: RevealController, secrets: WindowSecrets) {
         self.store = store
         self.actions = actions
         self.requests = requests
         self.reveal = reveal
+        self.secrets = secrets
         _reader = State(initialValue: AccountsReader(
             client: actions.client, scope: { [weak store] in store?.accountReadScope(of: $0) }))
     }
@@ -79,6 +85,7 @@ struct AccountsView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
                         header
+                        SecretsLockSection(store: store, secrets: secrets, sheet: $sheet)
                         if approved.isEmpty {
                             emptyState(String(localized: "No project is approved for secrets yet. Approve one in Projects."))
                         } else if let project {
@@ -102,6 +109,11 @@ struct AccountsView: View {
         // A hold or a release changes the holder a row shows; `account.list` is the only
         // source, so it is read again when the claims snapshot moves on.
         .onChange(of: store.model.claims?.asOfSeq) { Task { await load() } }
+        .onChange(of: secrets.importCount) { Task { await load() } }
+        // Every `secrets.lock_changed` (an unlock in this section's form, a replace while
+        // unlocked): the accounts are read again.
+        .onChange(of: store.model.secrets?.asOfSeq) { Task { await load() } }
+        .secretsSheets($sheet, store: store, secrets: secrets)
         .sheet(item: $setTarget) { target in
             SetValueSheet(
                 title: target.sheet.needsTypedName
@@ -252,7 +264,10 @@ struct AccountsView: View {
                     Text("no fields").secondaryCaption()
                 }
             }
-            RevealView(reveal: reveal, subject: .account(project: ProjectRef(project), name: row.name))
+            // Nothing stored yet: nothing to reveal (owner, 2026-12-17).
+            if row.fields.contains(where: \.isSet) {
+                RevealView(reveal: reveal, subject: .account(project: ProjectRef(project), name: row.name))
+            }
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("\(row.name), \(row.stateText)")

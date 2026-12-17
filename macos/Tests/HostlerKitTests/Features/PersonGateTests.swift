@@ -134,7 +134,7 @@ import Testing
         try await storeSoon("the failure is shown") { f.gate.message != nil && f.gate.phase == .asking }
         // In the app's words (Task 13 F-5): the `secrets_locked` here has no `state`, so it
         // reads as locked.
-        #expect(f.gate.message == "The secrets database is locked. Unlock it in hostler's menu bar panel.")
+        #expect(f.gate.message == "The secrets database is locked. Unlock it in the Secrets section or the menu bar panel.")
         #expect(f.gate.recovery == nil)
         f.gate.cancel()
         _ = await outcome
@@ -216,4 +216,59 @@ import Testing
             #expect(!line.contains("correct horse"))
         }
     }
+
+    // MARK: - P7d: "Use Touch ID" (R2.6)
+
+    @Test func touchIDProvesTheSavedPasswordThenRuns() async throws {
+        let f = TouchIDFixture()
+        async let outcome: Outcome = f.gate.perform("Decline login", Self.decline)
+        try await storeSoon("the gate asks") { f.gate.phase == .asking }
+        f.gate.password.text = "half typed"
+        f.gate.proveWithTouchID()
+        guard case .done = await outcome else { Issue.record("not done"); return }
+        #expect(await f.transport.methods == [.secretsProve, .accountDecline])
+        #expect(f.keychain.reads.map(\.reason) == [TouchIDUnlock.proveReason])
+        #expect(f.gate.password.isEmpty)
+    }
+
+    @Test func aCancelledTouchIDKeepsTheSheetAsking() async throws {
+        let f = TouchIDFixture()
+        f.keychain.readFailure = .cancelled
+        async let outcome: Outcome = f.gate.perform("Decline login", Self.decline)
+        try await storeSoon("the gate asks") { f.gate.phase == .asking }
+        f.gate.proveWithTouchID()
+        try await storeSoon("back to asking") {
+            f.gate.phase == .asking && f.keychain.reads.count == 1
+        }
+        #expect(f.gate.message == nil)
+        #expect(f.keychain.items[TouchIDFixture.home] != nil)
+        f.gate.password.text = "correct horse"
+        f.gate.submit()
+        guard case .done = await outcome else { Issue.record("not done"); return }
+    }
+
+    @Test func aWrongSavedKeyDeletesTheItemAndAsksForTheTypedPassword() async throws {
+        let f = TouchIDFixture(saved: "an old password")
+        async let outcome: Outcome = f.gate.perform("Decline login", Self.decline)
+        try await storeSoon("the gate asks") { f.gate.phase == .asking }
+        f.gate.proveWithTouchID()
+        try await storeSoon("the failure is shown") { f.gate.message != nil }
+        #expect(f.gate.phase == .asking)
+        #expect(f.gate.message == HostlerAppError.savedPasswordRemoved.errorDescription)
+        #expect(f.keychain.deletes == [TouchIDFixture.home])
+        #expect(!f.touchID.isOffered)
+        // Without an item the button does nothing.
+        f.gate.proveWithTouchID()
+        #expect(f.gate.phase == .asking)
+        f.gate.cancel()
+        guard case .cancelled = await outcome else { Issue.record("not cancelled"); return }
+    }
+
+    @Test func touchIDIsNotUsedWhileNothingAsks() async {
+        let f = TouchIDFixture()
+        f.gate.proveWithTouchID()
+        #expect(f.keychain.reads.isEmpty)
+        #expect(f.gate.phase == .idle)
+    }
 }
+

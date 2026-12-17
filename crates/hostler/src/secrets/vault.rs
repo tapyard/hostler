@@ -18,6 +18,7 @@ use keepass::error::{DatabaseKeyError, DatabaseOpenError};
 use keepass::{Database, DatabaseKey};
 use serde_json::json;
 use sha2::{Digest, Sha256};
+use zeroize::Zeroizing;
 
 use super::value::SecretValue;
 use crate::contract::secrets::{LockState, errors};
@@ -27,15 +28,25 @@ use crate::contract::{ErrorCode, HostlerError};
 pub struct VaultKey(DatabaseKey);
 
 impl VaultKey {
-    pub fn new(password: &SecretValue, key_file: Option<&Path>) -> Result<VaultKey, VaultError> {
+    pub(super) fn from_reader(
+        password: &SecretValue,
+        key_file: Option<impl io::Read>,
+    ) -> Result<Self, VaultError> {
         let mut key = DatabaseKey::new().with_password(password.expose());
-        if let Some(path) = key_file {
-            let mut file = File::open(path).map_err(|_| VaultError::KeyFileUnreadable)?;
+        if let Some(mut file) = key_file {
             key = key
                 .with_keyfile(&mut file)
                 .map_err(|_| VaultError::KeyFileUnreadable)?;
         }
-        Ok(VaultKey(key))
+        Ok(Self(key))
+    }
+
+    pub fn new(password: &SecretValue, key_file: Option<&Path>) -> Result<VaultKey, VaultError> {
+        let file = key_file
+            .map(File::open)
+            .transpose()
+            .map_err(|_| VaultError::KeyFileUnreadable)?;
+        Self::from_reader(password, file)
     }
 }
 
@@ -309,7 +320,15 @@ impl Vault {
 
     /// Names of the kept `hostler.kdbx.prev-*` files, sorted.
     pub fn preserved_files(&self) -> Vec<String> {
-        let mut names: Vec<String> = siblings(&self.path, "prev")
+        self.kept_files("prev")
+    }
+
+    pub fn replaced_files(&self) -> Vec<String> {
+        self.kept_files("replaced")
+    }
+
+    fn kept_files(&self, kind: &str) -> Vec<String> {
+        let mut names: Vec<String> = siblings(&self.path, kind)
             .into_iter()
             .map(|(name, _)| name)
             .collect();
@@ -318,22 +337,92 @@ impl Vault {
     }
 
     pub fn create(&mut self, key: VaultKey, kdf: KdfChoice) -> Result<(), VaultError> {
+        self.create_with(key, kdf, |_| {})
+    }
+
+    pub fn create_with(
+        &mut self,
+        key: VaultKey,
+        kdf: KdfChoice,
+        fill: impl FnOnce(&mut Database),
+    ) -> Result<(), VaultError> {
         if exists(&self.path) {
             return Err(VaultError::Exists);
         }
+        self.install(key, kdf, fill, |vault, t| {
+            vault
+                .no_replace(t, &vault.path)
+                .map_err(|e| match e.kind() {
+                    ErrorKind::AlreadyExists => VaultError::Exists,
+                    _ => vault.rename_error("create the database", e),
+                })
+        })
+    }
+
+    /// A crash between renames leaves only the kept copy. Startup never restores replaced files.
+    pub fn replace(&mut self, key: VaultKey, kdf: KdfChoice) -> Result<PathBuf, VaultError> {
+        if !self.path.is_file() {
+            return Err(VaultError::Missing);
+        }
+        self.lock();
+        self.install(
+            key,
+            kdf,
+            |_| {},
+            |vault, t| {
+                let stamp = keepass::db::Times::now()
+                    .format("%Y%m%dT%H%M%SZ")
+                    .to_string();
+                let base = format!("{}.replaced-{stamp}", file_name(&vault.path));
+                let mut kept = vault.path.with_file_name(&base);
+                let mut index = 1u64;
+                loop {
+                    match vault.no_replace(&vault.path, &kept) {
+                        Ok(()) => break,
+                        Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+                            index += 1;
+                            kept = vault.path.with_file_name(format!("{base}-{index}"));
+                        }
+                        Err(e) => return Err(vault.rename_error("keep the old database", e)),
+                    }
+                }
+                let placed = vault.at(HookPoint::BeforePlace).and_then(|_| {
+                    vault
+                        .no_replace(t, &vault.path)
+                        .map_err(|e| vault.rename_error("place the new database", e))
+                });
+                if let Err(e) = placed {
+                    if vault.no_replace(&kept, &vault.path).is_ok() {
+                        vault.sync_dir();
+                    } else {
+                        tracing::error!(
+                            "could not restore the old database; the replaced copy was kept"
+                        );
+                    }
+                    return Err(e);
+                }
+                Ok(kept)
+            },
+        )
+    }
+
+    fn install<T>(
+        &mut self,
+        key: VaultKey,
+        kdf: KdfChoice,
+        fill: impl FnOnce(&mut Database),
+        place: impl FnOnce(&Self, &Path) -> Result<T, VaultError>,
+    ) -> Result<T, VaultError> {
         let mut db = Database::new();
         db.config.kdf_config = kdf_config(kdf);
         db.config.version = DatabaseVersion::KDB4(1);
         db.meta.database_name = Some("hostler".into());
+        fill(&mut db);
         let bytes = encrypt(&db, &key)?;
         let t = sibling(&self.path, "tmp");
         let _t_guard = RemoveOnDrop(&t);
         write_new_file(&t, &bytes).map_err(io_error("write a temporary file"))?;
-        self.no_replace(&t, &self.path)
-            .map_err(|e| match e.kind() {
-                ErrorKind::AlreadyExists => VaultError::Exists,
-                _ => self.rename_error("create the database", e),
-            })?;
+        let result = place(self, &t)?;
         let durable = self.sync_dir();
         // The loaded state is what stands at `K`, durable or not.
         self.open = Some(Open {
@@ -343,7 +432,7 @@ impl Vault {
         });
         self.next_generation();
         if durable {
-            Ok(())
+            Ok(result)
         } else {
             Err(VaultError::NotDurable)
         }
@@ -786,7 +875,7 @@ pub fn check_key(bytes: &[u8], key: &VaultKey) -> Result<(), VaultError> {
     open_db(bytes, key).map(drop)
 }
 
-fn open_db(bytes: &[u8], key: &VaultKey) -> Result<Database, VaultError> {
+pub(super) fn open_db(bytes: &[u8], key: &VaultKey) -> Result<Database, VaultError> {
     match DatabaseVersion::parse(bytes) {
         Ok(DatabaseVersion::KDB(_) | DatabaseVersion::KDB2(_)) => {
             return Err(VaultError::Unsupported);
@@ -794,7 +883,21 @@ fn open_db(bytes: &[u8], key: &VaultKey) -> Result<Database, VaultError> {
         Ok(_) => {}
         Err(_) => return Err(VaultError::Corrupt),
     }
-    let mut db = Database::parse(bytes, key.0.clone()).map_err(|e| match e {
+    let mut db = Database::parse(bytes, key.0.clone()).map_err(open_error)?;
+    protect_passwords(&mut db);
+    Ok(db)
+}
+
+/// The decrypted XML of a KDBX 4 database, unparsed, so that untrusted XML can be checked
+/// before keepass parses it.
+pub(super) fn decrypt_xml(bytes: &[u8], key: &VaultKey) -> Result<Zeroizing<Vec<u8>>, VaultError> {
+    Database::get_xml(&mut &bytes[..], key.0.clone())
+        .map(Zeroizing::new)
+        .map_err(open_error)
+}
+
+fn open_error(e: DatabaseOpenError) -> VaultError {
+    match e {
         DatabaseOpenError::Key(DatabaseKeyError::IncorrectKey | DatabaseKeyError::EmptyKey) => {
             VaultError::IncorrectKey
         }
@@ -804,9 +907,7 @@ fn open_db(bytes: &[u8], key: &VaultKey) -> Result<Database, VaultError> {
         DatabaseOpenError::Key(_) => VaultError::KeyFileUnreadable,
         DatabaseOpenError::UnsupportedVersion => VaultError::Unsupported,
         _ => VaultError::Corrupt,
-    })?;
-    protect_passwords(&mut db);
-    Ok(db)
+    }
 }
 
 /// Another client may store a `Password` unprotected: a plain `String` that is neither erased on
@@ -845,7 +946,7 @@ fn protect_passwords(db: &mut Database) {
 }
 
 /// Runs the KDF.
-fn encrypt(db: &Database, key: &VaultKey) -> Result<Vec<u8>, VaultError> {
+pub(crate) fn encrypt(db: &Database, key: &VaultKey) -> Result<Vec<u8>, VaultError> {
     let mut out = Vec::new();
     db.save(&mut out, key.0.clone())
         .map_err(|_| VaultError::Io {
@@ -855,7 +956,7 @@ fn encrypt(db: &Database, key: &VaultKey) -> Result<Vec<u8>, VaultError> {
     Ok(out)
 }
 
-fn kdf_config(kdf: KdfChoice) -> KdfConfig {
+pub(super) fn kdf_config(kdf: KdfChoice) -> KdfConfig {
     let (iterations, memory, parallelism) = match kdf {
         KdfChoice::Calibrated { target } => (calibrated_iterations(target), 64 << 20, 2),
         KdfChoice::Fast => (2, 1 << 20, 1),
@@ -903,7 +1004,7 @@ fn remove_if_unchanged(p: &Path, f0: &[u8; 32]) {
     }
 }
 
-fn write_new_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(super) fn write_new_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -913,7 +1014,7 @@ fn write_new_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
     file.sync_all()
 }
 
-fn exists(path: &Path) -> bool {
+pub(super) fn exists(path: &Path) -> bool {
     !matches!(fs::symlink_metadata(path), Err(e) if e.kind() == ErrorKind::NotFound)
 }
 
@@ -931,7 +1032,7 @@ fn file_name(path: &Path) -> String {
 }
 
 /// `<dir>/<name>.<kind>-<uuid>`
-fn sibling(path: &Path, kind: &str) -> PathBuf {
+pub(super) fn sibling(path: &Path, kind: &str) -> PathBuf {
     path.with_file_name(format!(
         "{}.{kind}-{}",
         file_name(path),
@@ -961,7 +1062,7 @@ fn io_error(what: &'static str) -> impl Fn(io::Error) -> VaultError {
     }
 }
 
-struct RemoveOnDrop<'a>(&'a Path);
+pub(super) struct RemoveOnDrop<'a>(pub(super) &'a Path);
 
 impl Drop for RemoveOnDrop<'_> {
     fn drop(&mut self) {
@@ -1108,6 +1209,49 @@ mod tests {
     }
 
     // ---- create, unlock, KeePassXC files ----
+
+    #[test]
+    fn replacement_rolls_back_and_recovery_never_promotes_a_replaced_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut v = created(&dir);
+        let before = fs::read(v.path()).unwrap();
+        v.test.fail = Some(HookPoint::BeforePlace);
+        assert!(v.replace(key(), KdfChoice::Fast).is_err());
+        assert_eq!(v.state(), LockState::Locked);
+        assert_eq!(dir_files(&dir), ["hostler.kdbx"]);
+        assert!(fs::read(v.path()).unwrap() == before);
+        v.test.fail = None;
+        v.unlock(key()).unwrap();
+        let generation = v.generation();
+        let kept = v
+            .replace(key_with("new-password", None), KdfChoice::Fast)
+            .unwrap();
+        assert_eq!(v.generation(), generation + 2);
+        assert!(fs::read(&kept).unwrap() == before);
+        v.lock();
+        assert_eq!(v.unlock(key()), Err(VaultError::IncorrectKey));
+        v.unlock(key_with("new-password", None)).unwrap();
+        v.lock();
+        fs::remove_file(v.path()).unwrap();
+        assert!(!recover_at_start(v.path()).restored);
+        assert_eq!(v.state(), LockState::Missing);
+        assert!(kept.is_file());
+    }
+
+    #[test]
+    fn replacement_does_not_overwrite_an_outside_save_between_renames() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut v = created(&dir);
+        let before = fs::read(v.path()).unwrap();
+        let k = kdbx(&dir);
+        v.set_test_hook(hook_at(HookPoint::BeforePlace, 1, move |_| {
+            fs::write(&k, b"outside").unwrap()
+        }));
+        assert!(v.replace(key(), KdfChoice::Fast).is_err());
+        assert!(fs::read(v.path()).unwrap() == b"outside");
+        assert!(fs::read(dir.path().join(&v.replaced_files()[0])).unwrap() == before);
+        assert_eq!(dir_files(&dir).len(), 2);
+    }
 
     #[test]
     fn create_unlock_round_trip() {

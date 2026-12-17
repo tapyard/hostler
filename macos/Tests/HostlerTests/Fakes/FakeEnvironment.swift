@@ -15,7 +15,8 @@ extension AppEnvironment {
         openPanel: any OpenPanelPresenting = NoOpenPanel(),
         pasteboard: any PasteboardWriting = MemoryPasteboard(),
         loginItem: any LoginItemControlling = NoLoginItem(),
-        sleeper: any Sleeping = NeverWakes()
+        sleeper: any Sleeping = NeverWakes(),
+        keychain: any MasterPasswordStoring = MemoryKeychain()
     ) -> AppEnvironment {
         AppEnvironment(makeStatusItem: makeStatusItem,
                        windowRaiser: windowRaiser,
@@ -29,7 +30,8 @@ extension AppEnvironment {
                        loginItem: loginItem,
                        clock: SystemClock(),
                        sleeper: sleeper,
-                       appURL: URL(fileURLWithPath: "/tmp/hostler-tests/Hostler.app"))
+                       appURL: URL(fileURLWithPath: "/tmp/hostler-tests/Hostler.app"),
+                       keychain: keychain)
     }
 }
 
@@ -81,6 +83,34 @@ final class MemoryNotificationSettings: NotificationSettingsStoring {
 @MainActor
 final class NoOpenPanel: OpenPanelPresenting {
     func chooseFile(message: String) async -> URL? { nil }
+    func chooseArchive(message: String) async -> URL? { nil }
+    func chooseSaveLocation(message: String, defaultName: String) async -> URL? { nil }
+    func moveToTrash(_ url: URL) async -> Bool { false }
+}
+
+/// The Keychain in memory (P7d): hosted tests never reach the real one.
+@MainActor
+final class MemoryKeychain: MasterPasswordStoring {
+    var availabilityAnswer: KeychainAvailability = .available
+    var items: [String: SecretText] = [:]
+    /// When set, `read` fails with it.
+    var readFailure: KeychainFailure?
+    private(set) var reads = 0
+    private(set) var deletes: [String] = []
+
+    func availability() -> KeychainAvailability { availabilityAnswer }
+    func hasItem(home: String) -> Bool { items[home] != nil }
+    func save(_ password: SecretText, home: String) throws(KeychainFailure) { items[home] = password }
+    func read(home: String, reason: String) async throws(KeychainFailure) -> SecretText {
+        reads += 1
+        if let readFailure { throw readFailure }
+        guard let item = items[home] else { throw .notFound }
+        return item
+    }
+    func delete(home: String) {
+        deletes.append(home)
+        items[home] = nil
+    }
 }
 
 @MainActor

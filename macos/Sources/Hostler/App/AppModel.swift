@@ -25,6 +25,17 @@ final class AppModel: PanelLifecycle {
     @ObservationIgnored let limit: ProofLimit
     @ObservationIgnored let gate: PersonGate
     @ObservationIgnored let unlock: UnlockController
+    /// P7d (R2.1): the Secrets and Accounts sections' own unlock form, so nothing typed is
+    /// shared with the popover's; `mainWindowClosed()` clears it.
+    @ObservationIgnored let windowUnlock: UnlockController
+    /// P7d (R2.6): the saved master password, shared by both unlock forms and the gate.
+    @ObservationIgnored let touchID: TouchIDUnlock
+    /// P7d: the Secrets section's sheets (R2.2b, R2.3a, R2.5a).
+    @ObservationIgnored let recreate: RecreateController
+    @ObservationIgnored let export: ExportController
+    @ObservationIgnored let importer: ImportController
+    /// Counts finished imports; the Accounts section re-reads when it moves (P-11).
+    var importCount = 0
     @ObservationIgnored let requests: RequestsController
     @ObservationIgnored let reveal: RevealController
     @ObservationIgnored let loginItem: LoginItemSetting
@@ -34,6 +45,8 @@ final class AppModel: PanelLifecycle {
     /// Opens the main window; set by the popover when it shows (a SwiftUI `openWindow` action
     /// is only reachable from a view).
     @ObservationIgnored var openMainWindow: (@MainActor () -> Void)?
+    @ObservationIgnored var openAboutWindow: (@MainActor () -> Void)?
+    var aboutRequested = false
     @ObservationIgnored private var tick: Task<Void, Never>?
 
     /// The app's status item and popover; `nil` in tests and before `start()`.
@@ -50,7 +63,7 @@ final class AppModel: PanelLifecycle {
         self.notifier = notifier
         let store = connection.map {
             HostlerStore(client: $0.client, clock: env.clock, notifier: notifier,
-                         settings: notifier.settings)
+                         settings: notifier.settings, home: $0.location?.home ?? "")
         }
         self.store = store
         connection?.sink = store
@@ -61,13 +74,32 @@ final class AppModel: PanelLifecycle {
         let client = connection?.client ?? HostlerClient(transport: NoServiceTransport())
         let log = OSValuesLog()
         limit = ProofLimit(clock: env.clock)
+        let touchID = TouchIDUnlock(keychain: env.keychain, home: store?.home ?? "",
+                                    client: client, limit: limit, log: log,
+                                    isLocked: { [weak store] in
+                                        store?.isLive == true && store?.model.secrets?.state == .locked
+                                    })
+        self.touchID = touchID
         gate = PersonGate(client: client, clock: env.clock, limit: limit,
-                          grant: { [weak connection] in connection?.grant }, log: log)
-        unlock = UnlockController(client: client, limit: limit, openPanel: env.openPanel, log: log)
+                          grant: { [weak connection] in connection?.grant }, log: log,
+                          touchID: touchID)
+        unlock = UnlockController(client: client, limit: limit, openPanel: env.openPanel, log: log,
+                                  touchID: touchID)
+        windowUnlock = UnlockController(client: client, limit: limit, openPanel: env.openPanel,
+                                        log: log, touchID: touchID)
+        recreate = RecreateController(client: client, openPanel: env.openPanel, touchID: touchID,
+                                      log: log)
+        export = ExportController(client: client, gate: gate, openPanel: env.openPanel,
+                                  clock: env.clock, log: log)
         requests = RequestsController(client: client, gate: gate, log: log)
         clipboard = ConcealedClipboard(pasteboard: env.pasteboard, sleeper: env.sleeper)
         reveal = RevealController(gate: gate, clipboard: clipboard, sleeper: env.sleeper, log: log)
         loginItem = LoginItemSetting(item: env.loginItem, appURL: env.appURL)
+        importer = ImportController(client: client, gate: gate, openPanel: env.openPanel, log: log)
+        importer.onImported = { [weak self, weak store] in
+            store?.refreshSecrets()
+            self?.importCount += 1
+        }
         notifier.onOpen = { [weak self] target in self?.open(target) }
     }
 
@@ -86,6 +118,7 @@ final class AppModel: PanelLifecycle {
             statusItem = makeStatusItem(self)
         }
         connection?.start()
+        touchID.refresh()
         // Task 9: notifications, the store's view of the world, the minute tick (P5-L9).
         notifier.start()
         followStore()
@@ -111,6 +144,7 @@ final class AppModel: PanelLifecycle {
         tick?.cancel()
         tick = nil
         unlock.reset()
+        mainWindowClosed()
         requests.clearAll()
         gate.cancel()
         reveal.hide()
@@ -126,15 +160,48 @@ final class AppModel: PanelLifecycle {
     /// store: re-armed on every change it reads (Observation).
     private func followStore() {
         guard let store else { return }
-        let (appearance, lockState, pending) = withObservationTracking {
+        let (appearance, lockState, pending, live, replaced) = withObservationTracking {
             (store.statusItemAppearance, store.model.secrets?.state,
-             Set(RequestsController.cards(store.model).map(\.id)))
+             Set(RequestsController.cards(store.model).map(\.id)), store.isLive,
+             store.model.secrets?.replacedFiles)
         } onChange: { [weak self] in
             Task { @MainActor in self?.followStore() }
         }
         if statusItemAppearance != appearance { statusItemAppearance = appearance }
         reveal.lockStateChanged(lockState)
         requests.prune(keeping: pending)
+        lockStateSeen(lockState)
+        // Only a live store: during a resync it names the new instance with the old state
+        // (review T4-R1-1).
+        if live {
+            replacedSeen(replaced)
+            touchID.follow(store)
+        }
+    }
+
+    /// The lock state the store showed last.
+    @ObservationIgnored private var knownLockState: LockState?
+
+    /// Unlocked by any route (a form, Touch ID, the CLI, a replace, an import): nothing typed
+    /// into an unlock form stays (review T4-R1-2).
+    func lockStateSeen(_ state: LockState?) {
+        if state == .unlocked, knownLockState != .unlocked {
+            unlock.reset()
+            windowUnlock.reset()
+        }
+        knownLockState = state
+    }
+
+    /// The replaced files the store listed last; `nil` before its first secrets status.
+    @ObservationIgnored private var knownReplaced: Set<String>?
+
+    /// The saved Touch ID password goes when `replaced_files` gains a path while the app runs
+    /// (a replace by the CLI or another app opens a database it does not open; R2.6 (2)).
+    func replacedSeen(_ replaced: [String]?) {
+        guard let replaced else { return }
+        let now = Set(replaced)
+        if let known = knownReplaced, !now.isSubset(of: known) { touchID.databaseReplaced() }
+        knownReplaced = now
     }
 
     /// The popover opened: a connection that is not live retries at once (P5-L12).
@@ -155,15 +222,21 @@ final class AppModel: PanelLifecycle {
         reveal.dismissed(presenter: .popover)
     }
 
-    /// A notification's click (spec §9.4): requests open the popover; a device, the queue or
-    /// a seizure open the window's section; a machine's alert opens Machines with it selected.
+    /// Notification clicks can arrive before any view has supplied its window actions.
     func open(_ target: NotificationTarget) {
         switch target {
         case .popover:
             statusItem?.revealPanel()
-        case .device, .queue, .machine:
+        case .about:
+            if let openAboutWindow {
+                openAboutWindow()
+            } else {
+                aboutRequested = true
+                statusItem?.revealPanel()
+            }
+        case .device, .queue, .machine, .secrets:
             requestedSection = target
-            if windowRaiser.hasEligibleWindows {
+            if windowRaiser.hasMainWindow {
                 windowRaiser.raiseAll()
             } else if let openMainWindow {
                 openMainWindow()
@@ -174,6 +247,18 @@ final class AppModel: PanelLifecycle {
     }
 
     // MARK: - Windows
+
+    /// The main window closed: nothing typed in its forms and sheets stays (R2.1), and a gate
+    /// it shows is cancelled.
+    func mainWindowClosed() {
+        windowUnlock.reset()
+        touchID.cancelTurnOn()
+        gate.dismissed(.window)
+        gate.dismissed(.sheet)
+        recreate.reset()
+        export.reset()
+        importer.reset()
+    }
 
     /// The raiser the app was built with (tests: a fake).
     var windowRaiser: any WindowRaising { env.windowRaiser }

@@ -33,6 +33,18 @@ public enum HostlerAppError: Error, Equatable, Sendable, LocalizedError {
     /// Task 11: the path is not one of the preserved database files `secrets.status` listed;
     /// nothing was sent.
     case unknownPreservedFile(String)
+    /// P7d: the Keychain's saved password did not open the database and was removed (R2.6).
+    case savedPasswordRemoved
+    /// P7d: no saved password exists for this home any more.
+    case savedPasswordMissing
+    /// P7d: this copy of the app is not the signed one, so it cannot read the Keychain item.
+    case touchIDNeedsSignedApp
+    /// P7d: the Keychain answered with another status.
+    case keychainFailed(Int32)
+    /// P7d: an export or an import with nothing checked; nothing was sent.
+    case nothingSelected
+    /// P7d: "Replace the Database…" without its confirmation checkbox; nothing was sent.
+    case replaceNotConfirmed
 
     public var errorDescription: String? {
         switch self {
@@ -60,6 +72,21 @@ public enum HostlerAppError: Error, Equatable, Sendable, LocalizedError {
         case .unknownPreservedFile(let path):
             String(localized:
                 "\((path as NSString).lastPathComponent) is not one of hostler's preserved files")
+        case .savedPasswordRemoved:
+            String(localized: "The saved password no longer opens the database; it was removed. Type the master password.",
+                   table: "Secrets")
+        case .savedPasswordMissing:
+            String(localized: "No password is saved in the Keychain for this database.",
+                   table: "Secrets")
+        case .touchIDNeedsSignedApp:
+            String(localized: "Touch ID needs the signed app (scripts/macos.sh install)",
+                   table: "Secrets")
+        case .keychainFailed(let status):
+            String(localized: "The Keychain answered with status \(Int(status))", table: "Secrets")
+        case .nothingSelected:
+            String(localized: "Nothing is selected", table: "Secrets")
+        case .replaceNotConfirmed:
+            String(localized: "Confirm that no value moves to the new database", table: "Secrets")
         }
     }
 
@@ -77,6 +104,13 @@ public enum HostlerAppError: Error, Equatable, Sendable, LocalizedError {
         case .gateBusy: String(localized: "finish or cancel that one first")
         case .capacityOutOfRange: String(localized: "set a number from 1 to 16")
         case .unknownPreservedFile: String(localized: "refresh with ⌘R, then try again")
+        case .savedPasswordRemoved, .savedPasswordMissing, .touchIDNeedsSignedApp: nil
+        case .keychainFailed:
+            String(localized: "type the master password instead", table: "Secrets")
+        case .nothingSelected:
+            String(localized: "check at least one secret or account", table: "Secrets")
+        case .replaceNotConfirmed:
+            String(localized: "tick the checkbox, then try again", table: "Secrets")
         }
     }
 }

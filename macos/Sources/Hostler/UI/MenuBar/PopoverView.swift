@@ -34,6 +34,14 @@ struct PopoverView: View {
                 .padding(.top, 12)
                 .padding(.bottom, 8)
 
+            // Only with the connected run's status, the rule About's offer follows.
+            if isLive, model.store?.currentService != nil,
+               let available = AboutPresentation.available(model.store?.update) {
+                updateLine(available)
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 8)
+            }
+
             if let banner = PopoverPresentation.banner(connectionState) {
                 bannerView(banner)
                     .padding(.horizontal, 12)
@@ -61,7 +69,24 @@ struct PopoverView: View {
         // (Task 13 F-1); the root is rebuilt per show, so this runs on every show.
         .onAppear {
             model.openMainWindow = { [openWindow] in openWindow(id: WindowID.main) }
+            model.openAboutWindow = { [openWindow] in openWindow(id: WindowID.about) }
+            // A notification click before any view had set the closures (P2-5): open its window
+            // now, once.
+            if let window = Self.pendingWindow(model) {
+                Task { @MainActor in routeAfterClosing { openWindow(id: window) } }
+            }
         }
+    }
+
+    /// The window a notification click asked for while no view could open one (`AppModel.open`
+    /// revealed this popover instead): About (its flag is taken here), or the main window for a
+    /// requested section, which `MainWindow` takes when it appears.
+    static func pendingWindow(_ model: AppModel) -> String? {
+        if model.aboutRequested {
+            model.aboutRequested = false
+            return WindowID.about
+        }
+        return model.requestedSection == nil ? nil : WindowID.main
     }
 
     // MARK: - Header (§9.2 item 1)
@@ -89,6 +114,25 @@ struct PopoverView: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(String(localized: "hostler, \(text)"))
+    }
+
+    /// P7d R4: a newer hostler is published; the line opens About.
+    private func updateLine(_ text: String) -> some View {
+        Button {
+            routeAfterClosing { openWindow(id: WindowID.about) }
+        } label: {
+            HStack(spacing: 6) {
+                Icon.update.image
+                    .foregroundStyle(.tint)
+                    .accessibilityHidden(true)
+                Text(text).font(.callout)
+                Spacer(minLength: 0)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(String(localized: "Open About hostler for the update commands", table: "About"))
+        .accessibilityLabel(text)
     }
 
     // MARK: - Banner (§9.2 item 2, §9.7)
@@ -409,6 +453,9 @@ struct PopoverView: View {
                 routeAfterClosing { openSettings() }
             }
             .keyboardShortcut(",")
+            PopoverCommandRow(icon: .about, title: String(localized: "About hostler", table: "About")) {
+                routeAfterClosing { openWindow(id: WindowID.about) }
+            }
             PopoverCommandRow(icon: .quit, title: String(localized: "Quit hostler"), shortcut: "⌘Q") {
                 NSApp.terminate(nil)
             }

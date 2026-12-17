@@ -1,4 +1,4 @@
-//! The method table of contract 5 (P5, spec §6.3): every wire method once, with the type of its
+//! The method table of contract 8 (spec §6.3): every wire method once, with the type of its
 //! answer, the client's bound, whether the person gate guards it (spec §8.5) and whether the
 //! app's facade offers it. The CLI's `client::call_bound` reads the bounds from here, and the
 //! Swift contract is generated from it (plan Task 3), so both sides share them.
@@ -65,6 +65,10 @@ pub enum Answer {
     RequestsSnapshot,
     MachinesSnapshot,
     PowerOutcome,
+    ExportOutcome,
+    ImportPreview,
+    ImportArchiveOutcome,
+    UpdateStatus,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,8 +85,9 @@ pub struct MethodSpec {
 
 /// The client's default bound.
 pub const CALL_MS: u64 = 5_000;
-/// `secrets.unlock` and `secrets.prove`: one KDF of opening (or creating) the database, maybe
-/// calibrated to seconds.
+/// The index request has a 20 s bound.
+pub const UPDATE_MS: u64 = 30_000;
+/// Proof, unlock, replacement or import may include a calibrated database open or creation.
 pub const UNLOCK_MS: u64 = 120_000;
 /// Methods that may open, re-read or save the KDBX (one KDF each).
 pub const VAULT_MS: u64 = 60_000;
@@ -250,6 +255,18 @@ pub const METHODS: &[MethodSpec] = &[
         true,
     ),
     spec("machines.power", A::PowerOutcome, MACHINES_POWER_MS, true),
+    spec("machines.thresholds", A::MachinesSnapshot, CALL_MS, true),
+    spec("machines.main_disk", A::MachinesSnapshot, CALL_MS, true),
+    spec("secrets.recreate", A::UnlockOutcome, UNLOCK_MS, true),
+    gated("secrets.export", A::ExportOutcome, VAULT_MS),
+    spec("secrets.import_preview", A::ImportPreview, VAULT_MS, true),
+    spec(
+        "secrets.import_archive",
+        A::ImportArchiveOutcome,
+        UNLOCK_MS,
+        true,
+    ),
+    spec("service.update_check", A::UpdateStatus, UPDATE_MS, true),
 ];
 
 /// The spec of a wire method name.
@@ -346,6 +363,13 @@ pub fn method_name(request: &Request) -> &'static str {
         Request::MachinesSnapshot => "machines.snapshot",
         Request::MachinesRefresh { .. } => "machines.refresh",
         Request::MachinesPower(_) => "machines.power",
+        Request::MachinesThresholds(_) => "machines.thresholds",
+        Request::MachinesMainDisk(_) => "machines.main_disk",
+        Request::SecretsRecreate(_) => "secrets.recreate",
+        Request::SecretsExport(_) => "secrets.export",
+        Request::SecretsImportPreview(_) => "secrets.import_preview",
+        Request::SecretsImportArchive(_) => "secrets.import_archive",
+        Request::ServiceUpdateCheck(_) => "service.update_check",
     }
 }
 
@@ -358,7 +382,7 @@ mod tests {
     use crate::contract::wire::{sensitive_answer, tests::all_requests};
 
     /// `method_name` agrees with the serde tag for every variant; every variant is in `METHODS`
-    /// once and nothing else is; `gated` is exactly spec §8.5's six; `call_bound` is the table.
+    /// once and nothing else is; `gated` is exactly spec §8.5's static list; `call_bound` is the table.
     #[test]
     fn methods_cover_every_request() {
         let requests = all_requests();
@@ -394,6 +418,7 @@ mod tests {
                 "account.decline",
                 "account.answer",
                 "heavy.stop",
+                "secrets.export",
             ]
         );
     }

@@ -1,0 +1,22 @@
+{
+  "created_at": "2026-12-17T12:00:00Z",
+  "hostler": "0.0.9",
+  "key_file": "separate",
+  "must_change_password": true,
+  "projects": [
+    {
+      "accounts": [
+        {
+          "fields": [
+            "session"
+          ],
+          "name": "qa-user"
+        }
+      ],
+      "name": "app",
+      "secrets": [
+        "API_KEY"
+      ]
+    }
+  ]
+}

@@ -1,5 +1,6 @@
 hostler-probe=1
 hostname=DESKTOP
+system_drive=C:
 os_name=Windows 11 Pro 10.0.26200
 uptime=134497
 mem_total_kb=33231280

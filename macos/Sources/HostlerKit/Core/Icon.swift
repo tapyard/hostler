@@ -9,6 +9,8 @@ public enum Icon: String, CaseIterable, Sendable {
     case quit = "power"
     case offline = "bolt.horizontal.circle"
     case attention = "exclamationmark.circle"
+    case about = "info.circle"
+    case update = "arrow.down.circle"
 
     public var image: Image { Image(systemName: rawValue) }
 }

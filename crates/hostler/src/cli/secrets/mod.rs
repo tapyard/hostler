@@ -3,6 +3,7 @@
 pub mod import;
 pub mod request;
 pub mod secret;
+mod transfer;
 pub mod unlock;
 
 use std::ffi::OsString;
@@ -34,6 +35,12 @@ pub struct SecretArgs {
 
 #[derive(Debug, Subcommand)]
 enum SecretCommand {
+    /// Share selected projects in a password-protected archive.
+    #[command(after_help = PERSON_ONLY)]
+    Export(transfer::ExportArgs),
+    /// Copy an archive's secrets and accounts into approved projects.
+    #[command(after_help = PERSON_ONLY)]
+    ImportArchive(transfer::ImportArgs),
     /// The secrets database: locked, unlocked or missing.
     Status {
         #[arg(long)]
@@ -112,6 +119,12 @@ enum SecretCommand {
 
 pub fn main(args: SecretArgs) -> ExitCode {
     match args.command {
+        SecretCommand::Export(args) => {
+            transfer::export(args).map_or_else(|e| report_error(&e), |_| ExitCode::SUCCESS)
+        }
+        SecretCommand::ImportArchive(args) => {
+            transfer::import(args).map_or_else(|e| report_error(&e), |_| ExitCode::SUCCESS)
+        }
         SecretCommand::Status { json } => secret::main_status(json),
         SecretCommand::List { json } => secret::main_list(json),
         SecretCommand::Set { name, extra } => secret::main_set(name, extra),

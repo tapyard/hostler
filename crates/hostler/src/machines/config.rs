@@ -11,9 +11,15 @@
 //! host = "desktop"              # an ssh destination; aliases from ~/.ssh/config work
 //! os = "windows"
 //! wake = { via = "router", mac = "02:00:00:00:00:01", interface = "br-lan" }
+//!
+//! main_disk = "D:"             # the disk the list shows; default: the system disk
+//!
+//! [machine.disks."D:"]          # one disk's alert switch and own thresholds
+//! alert = true                  # default: only the system disk alerts
+//! disk_percent = 97
 //! ```
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use serde::Deserialize;
@@ -28,6 +34,8 @@ pub const MAX_INTERVAL_S: u32 = 3600;
 pub const DEFAULT_HISTORY: u32 = 60;
 pub const MAX_HISTORY: u32 = 360;
 pub const MAX_MACHINES: usize = 64;
+/// Disks with an entry of their own, per machine.
+pub const MAX_DISKS: usize = 64;
 
 /// The file's text as written, before defaults.
 #[derive(Debug, Default, Deserialize)]
@@ -65,6 +73,19 @@ struct RawMachine {
     power: RawPower,
     #[serde(default)]
     thresholds: RawThresholds,
+    /// The disk the machines list shows; absent: the system disk.
+    main_disk: Option<String>,
+    /// Per mount point: that disk's alert switch and own disk thresholds.
+    #[serde(default)]
+    disks: BTreeMap<String, RawDisk>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawDisk {
+    alert: Option<bool>,
+    disk_percent: Option<u8>,
+    disk_free_gb: Option<f64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -110,6 +131,25 @@ pub struct Thresholds {
     pub disk_free_bytes: u64,
     pub memory_percent: u8,
     pub cpu_percent: u8,
+    /// Disks with an entry of their own (the machine's thresholds filled in where a disk sets
+    /// none), sorted by mount point. Only a machine has them.
+    pub disks: Vec<DiskRule>,
+    /// `main_disk` as written: the disk the machines list shows. Only a machine has it (kept
+    /// here with the disk rules).
+    pub main_disk: Option<String>,
+}
+
+/// One disk's entry: it alerts when it is `percent` full and has less than `free_bytes`, if
+/// its switch lets it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiskRule {
+    pub mount: String,
+    pub percent: u8,
+    pub free_bytes: u64,
+    /// `alert` as written; absent: on for the system disk only.
+    pub alert: Option<bool>,
+    /// The entry sets `disk_percent` or `disk_free_gb` itself.
+    pub own: bool,
 }
 
 impl Default for Thresholds {
@@ -119,7 +159,31 @@ impl Default for Thresholds {
             disk_free_bytes: 20_000_000_000,
             memory_percent: 95,
             cpu_percent: 95,
+            disks: Vec::new(),
+            main_disk: None,
         }
+    }
+}
+
+impl Thresholds {
+    /// The thresholds of the disk mounted at `mount`: its own, or the machine's.
+    pub fn disk(&self, mount: &str) -> (u8, u64) {
+        self.disks
+            .iter()
+            .find(|d| d.mount == mount)
+            .map_or((self.disk_percent, self.disk_free_bytes), |d| {
+                (d.percent, d.free_bytes)
+            })
+    }
+
+    /// Whether the disk mounted at `mount` raises alerts: its switch, else only if it is the
+    /// system disk.
+    pub fn disk_alerts(&self, mount: &str, system: bool) -> bool {
+        self.disks
+            .iter()
+            .find(|d| d.mount == mount)
+            .and_then(|d| d.alert)
+            .unwrap_or(system)
     }
 }
 
@@ -283,12 +347,62 @@ fn apply_thresholds(
     percent(raw.memory_percent, "memory_percent", &mut t.memory_percent)?;
     percent(raw.cpu_percent, "cpu_percent", &mut t.cpu_percent)?;
     if let Some(gb) = raw.disk_free_gb {
-        if !(0.0..=100_000.0).contains(&gb) {
-            return Err(format!("{at} disk_free_gb = {gb}: it must be 0–100000"));
-        }
-        t.disk_free_bytes = (gb * 1e9) as u64;
+        t.disk_free_bytes = free_gb(gb, at)?;
     }
     Ok(t)
+}
+
+/// The most `disk_free_gb` may say.
+pub const MAX_FREE_GB: f64 = 100_000.0;
+
+fn free_gb(gb: f64, at: &str) -> Result<u64, String> {
+    if !(0.0..=MAX_FREE_GB).contains(&gb) {
+        return Err(format!("{at} disk_free_gb = {gb}: it must be 0–100000"));
+    }
+    Ok((gb * 1e9).round() as u64)
+}
+
+/// A mount point as a disk's key: what `df` or Windows names it (`/`, `/Volumes/Backup`, `D:`).
+pub fn valid_mount(mount: &str) -> bool {
+    (1..=255).contains(&mount.len()) && !mount.chars().any(|c| c.is_control())
+}
+
+fn disk_rules(
+    raw: BTreeMap<String, RawDisk>,
+    machine: &Thresholds,
+    at: &str,
+) -> Result<Vec<DiskRule>, String> {
+    if raw.len() > MAX_DISKS {
+        return Err(format!("{at} disks: at most {MAX_DISKS}"));
+    }
+    let mut rules = Vec::new();
+    for (mount, d) in raw {
+        let at = format!("{at} disks {mount:?}");
+        if !valid_mount(&mount) {
+            return Err(format!(
+                "{at}: a mount point is 1–255 characters, no control ones"
+            ));
+        }
+        let percent = match d.disk_percent {
+            Some(p) if !(1..=100).contains(&p) => {
+                return Err(format!("{at} disk_percent = {p}: it must be 1–100"));
+            }
+            Some(p) => p,
+            None => machine.disk_percent,
+        };
+        let free_bytes = match d.disk_free_gb {
+            Some(gb) => free_gb(gb, &at)?,
+            None => machine.disk_free_bytes,
+        };
+        rules.push(DiskRule {
+            mount,
+            percent,
+            free_bytes,
+            alert: d.alert,
+            own: d.disk_percent.is_some() || d.disk_free_gb.is_some(),
+        });
+    }
+    Ok(rules)
 }
 
 fn machine(m: RawMachine, defaults: &Thresholds) -> Result<MachineSpec, String> {
@@ -322,6 +436,13 @@ fn machine(m: RawMachine, defaults: &Thresholds) -> Result<MachineSpec, String> 
             return Err(format!("{at}: {field} must be 1–80 characters on one line"));
         }
     }
+    if let Some(mount) = &m.main_disk
+        && !valid_mount(mount)
+    {
+        return Err(format!(
+            "{at}: main_disk {mount:?}: a mount point is 1–255 characters, no control ones"
+        ));
+    }
     let wake = m.wake.map(|w| wake(w, &at)).transpose()?;
     let mut power = Vec::new();
     for (action, value) in [
@@ -347,8 +468,10 @@ fn machine(m: RawMachine, defaults: &Thresholds) -> Result<MachineSpec, String> 
             power.push((action, command));
         }
     }
-    let thresholds =
+    let mut thresholds =
         apply_thresholds(defaults.clone(), &m.thresholds, &format!("{at} thresholds"))?;
+    thresholds.disks = disk_rules(m.disks, &thresholds, &at)?;
+    thresholds.main_disk = m.main_disk;
     Ok(MachineSpec {
         name: m.name,
         title: m.title,
@@ -524,10 +647,18 @@ os = "macos"
 wake = { mac = "a0:b1:c2:00:00:02", broadcast = "192.168.1.255" }
 power = { shutdown = "" }   # "" removes an action; any other text replaces the command
 
-# This machine itself, read without ssh.
+# This machine itself, read without ssh. The list shows its main disk: the system disk
+# unless main_disk names another (`hostler machines main-disk`).
 [[machine]]
 name = "this-mac"
 host = "local"
+main_disk = "/Volumes/Backup"
+
+# One disk of it. Only the system disk alerts unless a disk says `alert = true`
+# (`hostler machines alerts`); `hostler machines threshold` writes its own thresholds.
+[machine.disks."/Volumes/Backup"]
+alert = true
+disk_percent = 97
 "#;
 
 #[cfg(test)]
@@ -564,6 +695,12 @@ mod tests {
             vec![PowerAction::Wake, PowerAction::Sleep, PowerAction::Reboot]
         );
         assert_eq!(config.machines[3].host, Host::Local);
+        assert_eq!(
+            config.machines[3].thresholds.main_disk.as_deref(),
+            Some("/Volumes/Backup")
+        );
+        let t = &config.machines[3].thresholds;
+        assert!(t.disk_alerts("/Volumes/Backup", false));
         assert!(config.machines[3].actions().is_empty());
         assert_eq!(config.machines[0].thresholds.disk_percent, 90);
         assert_eq!(
@@ -668,6 +805,46 @@ mod tests {
         .unwrap();
         let t = &config.machines[0].thresholds;
         assert_eq!((t.disk_percent, t.memory_percent), (80, 70));
+    }
+
+    #[test]
+    fn disk_alert_switch_and_main_disk() {
+        let config = parse(
+            "[[machine]]\nname = \"a\"\nhost = \"h\"\nmain_disk = \"D:\"\n\
+             disks = { \"C:\" = { alert = false }, \"D:\" = { disk_percent = 97 }, \
+             \"E:\" = { alert = true, disk_free_gb = 5 } }",
+        )
+        .unwrap();
+        let m = &config.machines[0];
+        assert_eq!(m.thresholds.main_disk.as_deref(), Some("D:"));
+        let t = &m.thresholds;
+        // An explicit switch wins over being the system disk; absent: the system disk only.
+        assert!(!t.disk_alerts("C:", true));
+        assert!(!t.disk_alerts("D:", false));
+        assert!(t.disk_alerts("D:", true));
+        assert!(t.disk_alerts("E:", false));
+        assert!(t.disk_alerts("/", true));
+        assert!(!t.disk_alerts("/x", false));
+        let own: Vec<(&str, bool)> = t.disks.iter().map(|d| (d.mount.as_str(), d.own)).collect();
+        assert_eq!(own, [("C:", false), ("D:", true), ("E:", true)]);
+        assert_eq!(t.disk("C:"), (90, 20_000_000_000));
+        for (text, needle) in [
+            (
+                "[[machine]]\nname = \"x\"\nhost = \"h\"\nmain_disk = \"\"",
+                "machine \"x\": main_disk \"\": a mount point is 1–255 characters, no control ones",
+            ),
+            (
+                "[[machine]]\nname = \"x\"\nhost = \"h\"\nmain_disk = \"a\\nb\"",
+                "main_disk",
+            ),
+            (
+                "[[machine]]\nname = \"x\"\nhost = \"h\"\ndisks = { \"C:\" = { alert = 1 } }",
+                "not valid",
+            ),
+        ] {
+            let e = parse(text).unwrap_err();
+            assert!(e.contains(needle), "{text:?}: {e}");
+        }
     }
 
     #[test]

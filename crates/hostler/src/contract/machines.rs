@@ -94,6 +94,12 @@ pub struct DiskUsage {
     pub free_bytes: u64,
     /// Used share of `total_bytes`, 0–100.
     pub used_percent: u8,
+    /// The OS disk identified by the probe.
+    #[serde(default)]
+    pub system: bool,
+    /// Whether this disk raises alerts under the current configuration.
+    #[serde(default)]
+    pub alerts: bool,
 }
 
 /// One read of a machine.
@@ -147,6 +153,51 @@ pub enum AlertKind {
 pub struct MachineAlert {
     pub kind: AlertKind,
     pub message: String,
+    /// The disk of a `disk` alert.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mount: Option<String>,
+    /// The threshold that fired, for `disk`, `memory` and `cpu` alerts: what
+    /// `machines.thresholds` changes to make the alert go away.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<AlertLimit>,
+}
+
+/// The threshold an alert crossed. A disk alerts when it is at least `percent` full **and** has
+/// less than `free_bytes` free; memory and CPU alert at `percent`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct AlertLimit {
+    pub percent: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub free_bytes: Option<u64>,
+}
+
+/// The thresholds a machine's alerts follow: `machines.toml`'s `[thresholds]`, the machine's
+/// own `thresholds` over them, and per disk its `disks` entry over those.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct MachineThresholds {
+    pub disk_percent: u8,
+    pub disk_free_bytes: u64,
+    pub memory_percent: u8,
+    pub cpu_percent: u8,
+    /// Disks with an alert switch or thresholds of their own, by mount point.
+    #[serde(default)]
+    pub disks: Vec<DiskThresholds>,
+}
+
+/// One disk's own thresholds (the machine's where the disk sets none).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct DiskThresholds {
+    pub mount: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alert: Option<bool>,
+    /// At least one threshold is set on the disk itself.
+    #[serde(default)]
+    pub own_thresholds: bool,
+    pub disk_percent: u8,
+    pub disk_free_bytes: u64,
 }
 
 /// One point of a machine's recent history (the last hour by default).
@@ -157,7 +208,7 @@ pub struct MachineSample {
     pub online: bool,
     pub cpu_percent: Option<u8>,
     pub memory_percent: Option<u8>,
-    /// The fullest disk's used share.
+    /// The main disk's used share.
     pub disk_percent: Option<u8>,
     pub disk_busy_percent: Option<u8>,
 }
@@ -214,7 +265,13 @@ pub struct MachineView {
     /// Why the last read failed.
     pub probe_error: Option<String>,
     pub metrics: Option<MachineMetrics>,
+    /// The mount shown in the list and history.
+    pub main_disk: Option<String>,
+    /// The configured mount, even when absent from the last read.
+    pub main_disk_setting: Option<String>,
     pub alerts: Vec<MachineAlert>,
+    /// The thresholds its alerts follow.
+    pub thresholds: MachineThresholds,
     pub pending: Option<PendingPower>,
     pub last_power: Option<PowerRecord>,
     pub history: Vec<MachineSample>,
@@ -255,6 +312,48 @@ pub struct PowerRequest {
     pub background: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum DiskAlert {
+    On,
+    Off,
+    Default,
+}
+
+/// `machines.main_disk`: omit the mount to restore the system disk.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct MainDiskRequest {
+    pub machine: String,
+    pub mount: Option<String>,
+}
+
+/// `machines.thresholds`' params: changes one machine's thresholds in `machines.toml` (comments
+/// and layout kept). With `mount`, the disk's thresholds and alert switch; without it,
+/// the machine's thresholds. `reset` clears thresholds only, before writing the given values.
+/// The answer is the snapshot after the file was re-read, with alerts recomputed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct ThresholdsRequest {
+    pub machine: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mount: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk_percent: Option<u8>,
+    /// Written to the file in GB (`disk_free_gb`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk_free_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_percent: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_percent: Option<u8>,
+    #[serde(default)]
+    pub reset: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alert: Option<DiskAlert>,
+}
+
 /// `machines.power`'s answer: the command was sent (or, with `background`, is being sent). The
 /// service then watches the machine and reports the end in `last_power`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -287,6 +386,8 @@ pub(crate) mod fixtures {
                 total_bytes: 10_477_203_456,
                 free_bytes: 3_700_011_008,
                 used_percent: 63,
+                system: true,
+                alerts: true,
             }],
             disk_busy_percent: Some(1),
             disk_read_bps: Some(8192),
@@ -313,10 +414,30 @@ pub(crate) mod fixtures {
                 last_probe_ms: Some(1_700_000_000_000),
                 probe_error: None,
                 metrics: Some(metrics()),
+                main_disk: Some("/".into()),
+                main_disk_setting: Some("/".into()),
                 alerts: vec![MachineAlert {
                     kind: AlertKind::Disk,
                     message: "/ is 91% full (0.9 GB free)".into(),
+                    mount: Some("/".into()),
+                    limit: Some(AlertLimit {
+                        percent: 80,
+                        free_bytes: Some(20_000_000_000),
+                    }),
                 }],
+                thresholds: MachineThresholds {
+                    disk_percent: 80,
+                    disk_free_bytes: 20_000_000_000,
+                    memory_percent: 95,
+                    cpu_percent: 95,
+                    disks: vec![DiskThresholds {
+                        mount: "/data".into(),
+                        alert: Some(false),
+                        own_thresholds: true,
+                        disk_percent: 97,
+                        disk_free_bytes: 20_000_000_000,
+                    }],
+                },
                 pending: Some(PendingPower {
                     action: PowerAction::Reboot,
                     since_ms: 1_699_999_990_000,
@@ -346,6 +467,19 @@ pub(crate) mod fixtures {
             machine: "vps1".into(),
             action: PowerAction::Reboot,
             message: "reboot sent to vps1".into(),
+        }
+    }
+
+    pub fn thresholds_request() -> ThresholdsRequest {
+        ThresholdsRequest {
+            machine: "vps1".into(),
+            mount: Some("/".into()),
+            disk_percent: Some(95),
+            disk_free_bytes: None,
+            memory_percent: None,
+            cpu_percent: None,
+            reset: false,
+            alert: Some(DiskAlert::On),
         }
     }
 }

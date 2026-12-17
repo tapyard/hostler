@@ -135,6 +135,7 @@ fn secrets_status() -> SecretsStatus {
         key_file: Some("/keys/hostler.keyx".into()),
         pending_requests: 1,
         preserved_files: vec!["/state/hostler.kdbx.prev-1".into()],
+        replaced_files: vec!["/state/hostler.kdbx.replaced-20261217T120000Z".into()],
         as_of_seq: 14,
     }
 }
@@ -316,6 +317,49 @@ pub fn answer(answer: Answer) -> AnswerSample {
             boot_id: Some("boot-1".into()),
             instance: Some("1b4e28ba-2fa1-41d2-883f-0016d3cca427".into()),
             exe: Some("/Users/someone/.cargo/bin/hostler".into()),
+            update: Some(crate::contract::updates::sample()),
+        }),
+        A::UpdateStatus => one(crate::contract::updates::sample()),
+        A::ExportOutcome => one(ExportOutcome {
+            path: "/state/share.zip".into(),
+            key_file_path: Some("/state/share.keyx".into()),
+            projects: 1,
+            secrets: 1,
+            accounts: 1,
+        }),
+        A::ImportPreview => one(ImportPreview {
+            created_at: Some("2026-12-17T12:00:00Z".into()),
+            hostler: Some("0.0.9".into()),
+            must_change_password: true,
+            key_file: ArchiveKeyFile::Separate,
+            projects: vec![ArchiveProject {
+                name: "app".into(),
+                secrets: vec!["API_KEY".into()],
+                accounts: vec![ArchiveAccount {
+                    name: "qa-user".into(),
+                    fields: vec!["session".into()],
+                }],
+            }],
+        }),
+        A::ImportArchiveOutcome => one(ImportArchiveOutcome {
+            created_vault: true,
+            stored: vec![ImportedItem {
+                project_id: "p1".into(),
+                kind: ImportKind::Secret,
+                name: "API_KEY".into(),
+            }],
+            overwritten: vec![],
+            skipped: vec![SkippedItem {
+                project_id: "p1".into(),
+                kind: ImportKind::Account,
+                name: "qa-user".into(),
+                why: SkipReason::InvalidValue,
+            }],
+            answered_requests: vec!["r1".into()],
+            grant: Some(ProofGrant {
+                expires_at_ms: 121_000,
+            }),
+            status: Some(secrets_status()),
         }),
         A::ShutdownAccepted => one(ShutdownAccepted { stopping: true }),
         A::AcquireOutcome => one(AcquireOutcome::Queued {

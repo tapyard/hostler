@@ -183,6 +183,9 @@ extension MachineMetrics {
             return disk.usedPercent > best.usedPercent ? disk : best
         }
     }
+
+    /// The disk the OS runs from, as the probe marked it.
+    public var systemDisk: DiskUsage? { disks.first { $0.system } }
 }
 
 extension MachineView {
@@ -198,6 +201,13 @@ extension MachineView {
     /// The metrics a person can trust now: only an online machine's (an offline one's are its
     /// last read, which the CLI does not show either).
     public var liveMetrics: MachineMetrics? { state == .online ? metrics : nil }
+
+    /// The disk the list shows: the service's `main_disk` (the setting, else the system disk,
+    /// else the fullest), looked up in `metrics`.
+    public func mainDiskUsage(in metrics: MachineMetrics?) -> DiskUsage? {
+        guard let metrics else { return nil }
+        return metrics.disks.first { $0.mount == mainDisk } ?? metrics.fullestDisk
+    }
 
     /// "Windows · desktop", with the title first when there is one.
     public var subtitle: String {
@@ -223,9 +233,9 @@ public struct MachineRow: Identifiable, Equatable, Sendable {
     /// "54% of 1 GB".
     public var memoryText: String?
     public var diskPercent: Int?
-    /// The fullest disk: "63% · 3.7 GB free".
+    /// The main disk: "63% · 3.7 GB free".
     public var diskText: String?
-    /// The fullest disk's mount, for the tooltip.
+    /// The main disk's mount, for the tooltip.
     public var diskMount: String?
     /// How busy the disks are ("12%"), else their traffic ("8 kB/s").
     public var ioText: String?
@@ -254,7 +264,7 @@ public func machineRows(_ snapshot: MachinesSnapshot?, nowMs: Int64) -> [Machine
 
 public func machineRow(_ machine: MachineView, nowMs: Int64) -> MachineRow {
     let metrics = machine.liveMetrics
-    let disk = metrics?.fullestDisk
+    let disk = machine.mainDiskUsage(in: metrics)
     var uptimeText: String?
     if let uptime = metrics?.uptimeS {
         uptimeText = MachineText.duration(seconds: uptime)
@@ -409,7 +419,8 @@ public struct MachinesSummary: Equatable, Sendable {
 
 // MARK: - The detail
 
-/// One disk of the detail: its mount, a bar and the text beside it.
+/// One disk of the detail: its mount, its marks, a bar and the text beside it, and its alert
+/// switch.
 public struct DiskRow: Identifiable, Equatable, Sendable {
     public var id: String { mount }
     public var mount: String
@@ -418,16 +429,79 @@ public struct DiskRow: Identifiable, Equatable, Sendable {
     public var fraction: Double
     /// "63% used · 3.7 GB free of 10.5 GB".
     public var text: String
+    /// The OS disk ("System" badge).
+    public var system: Bool = false
+    /// The disk the list shows ("Main" badge).
+    public var main: Bool = false
+    /// Whether it raises alerts (the switch's state).
+    public var alerts: Bool = false
+
+    /// The badges' words, in order: "System", "Main".
+    public var marks: [String] {
+        (system ? [String(localized: "disk.badge.system", defaultValue: "System")] : []) + (main ? [String(localized: "Main")] : [])
+    }
+
+    /// "/: System, Main, 63% used · …": what VoiceOver reads for the row (its switch is its own
+    /// element).
+    public var accessibilityText: String {
+        ([mount] + marks).joined(separator: ", ") + ": " + text
+    }
+
+    /// The switch turned to `on`: the default ("alert" removed) when that is what the default
+    /// gives this disk, else an explicit on or off (`hostler machines alerts`).
+    public func alertRequest(machine: String, on: Bool) -> ThresholdsRequest {
+        ThresholdsRequest(machine: machine, alert: on == system ? .default : (on ? .on : .off),
+                          mount: mount)
+    }
+
+    /// The CLI line of `alertRequest`.
+    public func alertCommand(machine: String, on: Bool) -> String {
+        let word = on == system ? "default" : (on ? "on" : "off")
+        return "hostler machines alerts \(machine) \(shellQuoted(mount)) \(word)"
+    }
 }
 
-public func diskRows(_ metrics: MachineMetrics?) -> [DiskRow] {
+/// The disks of a machine's last read, with the service's marks (`main_disk`: the list's).
+public func diskRows(_ metrics: MachineMetrics?, mainDisk: String? = nil) -> [DiskRow] {
     (metrics?.disks ?? []).map { disk in
         DiskRow(mount: disk.mount, usedPercent: Int(disk.usedPercent),
                 fraction: min(1, Double(disk.usedPercent) / 100),
                 text: String(localized:
-                    "\(MachineText.percent(disk.usedPercent)) used · \(MachineText.bytes(disk.freeBytes)) free of \(MachineText.bytes(disk.totalBytes))"))
+                    "\(MachineText.percent(disk.usedPercent)) used · \(MachineText.bytes(disk.freeBytes)) free of \(MachineText.bytes(disk.totalBytes))"),
+                system: disk.system, main: disk.mount == mainDisk, alerts: disk.alerts)
     }
 }
+
+/// One choice of the Main disk picker; `mount == nil` is the default (the system disk).
+public struct MainDiskOption: Identifiable, Equatable, Sendable {
+    public var id: String { mount ?? "" }
+    public var mount: String?
+    public var title: String
+}
+
+/// The picker's choices: "System disk (/)" (the default), then every mount of the last read,
+/// and the configured mount when the read does not have it (so the picker can show it).
+public func mainDiskOptions(_ machine: MachineView) -> [MainDiskOption] {
+    let mounts = machine.metrics?.disks.map(\.mount) ?? []
+    let system = machine.metrics?.systemDisk?.mount
+    let systemTitle = system.map { String(localized: "System disk (\($0))") }
+        ?? String(localized: "System disk")
+    var options = [MainDiskOption(mount: nil, title: systemTitle)]
+    options += mounts.map { MainDiskOption(mount: $0, title: $0) }
+    if let setting = machine.mainDiskSetting, !mounts.contains(setting) {
+        options.append(MainDiskOption(mount: setting, title: setting))
+    }
+    return options
+}
+
+/// `hostler machines main-disk <name>`: the picker's tooltip.
+public func mainDiskCommand(machine: String) -> String {
+    "hostler machines main-disk \(machine)"
+}
+
+/// The picker's caption.
+public var mainDiskCaption: String { String(localized:
+    "The machines list shows this disk. Only the system disk alerts unless you switch others on.") }
 
 /// The detail's label/value lines of a machine's last read (`hostler machines show`).
 public struct MachineFacts: Equatable, Sendable {
@@ -506,7 +580,7 @@ public struct HistoryPoint: Identifiable, Equatable, Sendable {
     public var date: Date { Date(timeIntervalSince1970: Double(atMs) / 1000) }
 }
 
-/// The history charts' series (CPU, memory, the fullest disk), oldest first.
+/// The history charts' series (CPU, memory, the main disk), oldest first.
 public enum HistorySeries: String, CaseIterable, Identifiable, Sendable {
     case cpu
     case memory
@@ -589,6 +663,144 @@ public struct PowerConfirmation: Identifiable, Equatable, Sendable {
     }
 }
 
+// MARK: - Alert thresholds
+
+/// What the "Change threshold" sheet of an alert edits (`machines.thresholds`): for a disk alert
+/// that one disk's thresholds (how full, how little free space), for memory and CPU the
+/// machine's percent. Built only for alerts that carry the threshold they crossed.
+public struct ThresholdEdit: Identifiable, Equatable, Sendable {
+    public var machine: String
+    public var kind: AlertKind
+    /// The disk of a disk alert.
+    public var mount: String?
+    /// The threshold now.
+    public var percent: Int
+    /// A disk's free-space limit now, in GB.
+    public var freeGB: Double?
+    /// What the last read saw: the disk's or memory's used share, or the CPU's load.
+    public var currentPercent: Int?
+    /// A disk's free space at the last read.
+    public var currentFreeBytes: UInt64?
+    /// The disk has thresholds of its own in machines.toml (so "use the machine's" applies).
+    public var diskHasOwn: Bool
+
+    public var id: String { "\(machine)|\(kind.rawValue)|\(mount ?? "")" }
+
+    public init?(alert: MachineAlert, machine: MachineView) {
+        guard let limit = alert.limit, alert.kind != .unreachable else { return nil }
+        self.machine = machine.name
+        kind = alert.kind
+        mount = alert.mount
+        percent = Int(limit.percent)
+        freeGB = limit.freeBytes.map { Double($0) / 1e9 }
+        let metrics = machine.metrics
+        switch alert.kind {
+        case .disk:
+            guard let mount = alert.mount else { return nil }
+            let disk = metrics?.disks.first { $0.mount == mount }
+            currentPercent = disk.map { Int($0.usedPercent) }
+            currentFreeBytes = disk?.freeBytes
+            diskHasOwn = machine.thresholds.disks.contains { $0.mount == mount && $0.ownThresholds }
+        case .memory:
+            currentPercent = metrics?.memoryPercent.map(Int.init)
+            currentFreeBytes = nil
+            diskHasOwn = false
+        case .cpu, .unreachable:
+            currentPercent = metrics?.cpuPercent.map(Int.init)
+            currentFreeBytes = nil
+            diskHasOwn = false
+        }
+    }
+
+    /// "Disk alert on mbp: /Volumes/Backup".
+    public var title: String {
+        switch kind {
+        case .disk: String(localized: "Disk alert on \(machine): \(mount ?? "")")
+        case .memory: String(localized: "Memory alert on \(machine)")
+        case .cpu, .unreachable: String(localized: "CPU alert on \(machine)")
+        }
+    }
+
+    /// How the alert works and what the last read saw.
+    public var explanation: String {
+        let now = currentPercent.map { "\($0)%" } ?? "?"
+        switch kind {
+        case .disk:
+            let free = currentFreeBytes.map { MachineText.bytes($0) } ?? "?"
+            return String(localized:
+                "The disk alerts when it is at least this full and has less free space than this. Now it is \(now) full with \(free) free. The change applies to this disk only and is written to machines.toml.")
+        case .memory:
+            return String(localized:
+                "Memory alerts when this share of it is used. Now \(now) is used. The change applies to \(machine) and is written to machines.toml.")
+        case .cpu, .unreachable:
+            return String(localized:
+                "The CPU alerts when it is this busy for three reads in a row. Now it is \(now) busy. The change applies to \(machine) and is written to machines.toml.")
+        }
+    }
+
+    /// Whether the last read would still alert with these values.
+    public func wouldAlert(percent: Int, freeGB: Double?) -> Bool {
+        guard let current = currentPercent else { return true }
+        let full = current >= percent
+        guard kind == .disk else { return full }
+        guard let free = currentFreeBytes, let limit = freeGB ?? self.freeGB else { return full }
+        return full && Double(free) < (limit * 1e9).rounded()
+    }
+
+    /// The smallest percent at which the last read no longer alerts (nil past 100).
+    public var percentToClear: Int? {
+        guard let current = currentPercent, current < 100 else { return nil }
+        return current + 1
+    }
+
+    public static let percentRange = 1...100
+    public static let freeGBRange = 0.0...100_000.0
+
+    /// The values as `machines.thresholds` takes them; nil when one is out of range.
+    public func request(percent: Int, freeGB: Double?) -> ThresholdsRequest? {
+        guard Self.percentRange.contains(percent) else { return nil }
+        let p = UInt8(percent)
+        switch kind {
+        case .disk:
+            if let gb = freeGB, !Self.freeGBRange.contains(gb) { return nil }
+            return ThresholdsRequest(machine: machine,
+                                     diskFreeBytes: freeGB.map { UInt64(($0 * 1e9).rounded()) },
+                                     diskPercent: p, mount: mount)
+        case .memory:
+            return ThresholdsRequest(machine: machine, memoryPercent: p)
+        case .cpu, .unreachable:
+            return ThresholdsRequest(machine: machine, cpuPercent: p)
+        }
+    }
+
+    /// Back to the machine's thresholds for this disk.
+    public var resetRequest: ThresholdsRequest {
+        ThresholdsRequest(machine: machine, reset: true, mount: mount)
+    }
+
+    /// The CLI line that does the same.
+    public func command(percent: Int, freeGB: Double?) -> String {
+        var line = "hostler machines threshold \(machine)"
+        switch kind {
+        case .disk:
+            line += " --disk \(shellQuoted(mount ?? ""))"
+            line += " --disk-percent \(percent)"
+            if let gb = freeGB, gb != self.freeGB {
+                line += " --disk-free-gb \(Self.gbText(gb))"
+            }
+        case .memory: line += " --memory-percent \(percent)"
+        case .cpu, .unreachable: line += " --cpu-percent \(percent)"
+        }
+        return line
+    }
+
+    /// "20", "2.5": GB as the CLI takes them.
+    public static func gbText(_ gb: Double) -> String {
+        gb.formatted(.number.precision(.fractionLength(0...3)).grouping(.never)
+            .locale(Locale(identifier: "en_US_POSIX")))
+    }
+}
+
 /// `hostler machines <action> <name>`, with `--force` when it is sent forced.
 public func powerCommand(_ action: PowerAction, machine: String, force: Bool = false) -> String {
     "hostler machines \(action.rawValue) \(machine)" + (force ? " --force" : "")
@@ -632,6 +844,27 @@ public struct MachinesActions: Sendable {
     /// The confirmed action as `PowerConfirmation` describes it.
     public func perform(_ confirmation: PowerConfirmation) async -> ActionFailure? {
         await power(confirmation.action, machine: confirmation.machine, force: confirmation.force)
+    }
+
+    /// `machines.thresholds`: writes the new thresholds to machines.toml; the alerts that no
+    /// longer hold go at once (the change also arrives as `machines.changed`).
+    public func setThresholds(_ request: ThresholdsRequest) async -> ActionFailure? {
+        do throws(HostlerCallError) {
+            _ = try await client.machinesThresholds(request)
+            return nil
+        } catch {
+            return .app(HostlerAppError(call: error))
+        }
+    }
+
+    /// `machines.main_disk`: the disk the list shows; `mount == nil`: the system disk again.
+    public func setMainDisk(machine: String, mount: String?) async -> ActionFailure? {
+        do throws(HostlerCallError) {
+            _ = try await client.machinesMainDisk(MainDiskRequest(machine: machine, mount: mount))
+            return nil
+        } catch {
+            return .app(HostlerAppError(call: error))
+        }
     }
 
     /// `machines.refresh` without waiting: the new reads arrive as `machines.changed`.

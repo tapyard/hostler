@@ -371,3 +371,32 @@ The reveal's protections are best effort: a window marked against screen capture
 photographed, filmed, or captured by a system-level recorder, and a screenshot taken while a
 value is on screen may keep it. Hide the value (or let its 30 seconds pass) before sharing your
 screen, and treat any screenshot of the revealed window as a value.
+
+## Moving secrets to another person
+
+An agent never runs `hostler unlock --recreate`, `hostler secret export` or
+`hostler secret import-archive`. It asks the operator.
+
+A person runs `hostler secret export share.zip` in an approved checkout with the database unlocked.
+This copies its own stored secrets and accounts. Use `--no-accounts` to omit accounts, repeat
+`--project NAME` to choose projects, or use `--all` for all approved projects. The app can select
+individual entries. Type the master password and choose a separate archive password at the prompts.
+Send the password by another channel.
+
+With a vault key file, export defaults to a fresh key inside the zip. Use `--key-file separate`
+to send `share.keyx` separately, or `--key-file none` for password only. The original key stays local.
+A recipient creating a database must choose a different master password unless the sender used
+`--must-change-password false`. Import into an existing database keeps its password.
+
+The recipient runs `hostler secret import-archive share.zip`, adding `--key-file share.keyx` for
+a separate key. Review the project list before confirming. Use `--map FROM=TO` for different names
+or a checkout path. Approve local projects first. Existing entries are skipped unless you specify
+`--overwrite`, which replaces whole accounts including their field lists.
+
+## A forgotten master password
+
+A person can run `hostler unlock --recreate` and type `recreate` to confirm. The previous database
+stays beside the new one as `hostler.kdbx.replaced-<time>`. If interrupted between renames,
+hostler leaves that copy in place on restart. The new database is empty. Projects, approvals and
+shares stay, but every value must be entered again. Supply `--key-file PATH` for the new database
+if needed. Otherwise hostler forgets the old key file path.

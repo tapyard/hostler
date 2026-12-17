@@ -7,13 +7,16 @@ disk's space, how busy the disks are — keeps an hour of history, and raises al
 threshold is crossed.
 
 ```sh
-hostler machines                     # every machine: state, CPU, memory, fullest disk, disk load
+hostler machines                     # every machine: state, CPU, memory, main disk, disk load
 hostler machines show desktop        # one machine: every disk, load, last power action, history
 hostler machines refresh [name]      # read now instead of waiting for the interval
 hostler machines wake desktop --wait
 hostler machines sleep desktop
 hostler machines reboot vps1 --wait
 hostler machines shutdown mini
+hostler machines threshold mbp --disk /Volumes/Backup --disk-percent 97
+hostler machines alerts mbp /Volumes/Backup on    # this disk alerts too (off, default)
+hostler machines main-disk desktop D:             # the disk the list shows (none: the system disk)
 hostler machines config              # where the file is and whether it is valid
 hostler machines config --example    # a commented example to start from
 ```
@@ -42,6 +45,12 @@ always_on = false          # true: not answering is an alert (servers)
 wake = { via = "router", mac = "02:00:00:00:00:01", interface = "br-lan" }
 power = { hibernate = "" } # "" removes an action; other text replaces its command
 thresholds = { disk_percent = 95 }
+main_disk = "D:"           # the disk the list and history show; default: the system disk
+
+[machine.disks."D:"]       # one disk's entry (its mount point as `show` lists it)
+alert = true               # this disk alerts; default: only the system disk does
+disk_percent = 97
+disk_free_gb = 50
 ```
 
 The service re-reads the file when it changes. A broken file is reported (`hostler machines`
@@ -61,6 +70,47 @@ use, and goes by itself once the service stops or the machine leaves the file; a
 action or a dropped network the next read opens a new one. `ssh` on Windows cannot share a
 connection, so a Windows host running hostler logs in for every read. The machine you read can be
 any system.
+
+## The system disk and the main disk
+
+Each read marks the **system disk**: `/` on Linux; `/System/Volumes/Data` on macOS (else `/`);
+the drive of `%SystemDrive%` (normally `C:`) on Windows. A machine whose system disk was not
+listed (under 1 GiB, say) has none. `hostler machines show` ends each disk line with its marks:
+`· system`, `· main`, then `· alerts on` or `· alerts off`.
+
+The **main disk** is the one `hostler machines`, the app's list and the history show: `main_disk`
+when the last read has it, else the system disk, else the fullest disk. `hostler machines
+main-disk <machine> <mount>` sets it (the disk may be unplugged now); without a mount, the system
+disk again.
+
+## Alerts and thresholds
+
+Only the **system disk** raises disk alerts unless a disk's entry says `alert = true`; `alert =
+false` silences any disk, the system disk too, whatever its thresholds. `hostler machines alerts
+<machine> <mount> on|off|default` writes the switch (`default` removes it). The switch and the
+thresholds are independent: `threshold --reset` on a disk keeps its switch.
+
+A disk alerts when it is at least `disk_percent` full **and** has less than `disk_free_gb` free;
+memory at `memory_percent` used; CPU at `cpu_percent` for three reads in a row; a machine with
+`always_on` when two reads in a row fail. The file's `[thresholds]` hold for every machine, a
+machine's own `thresholds` over them, and a disk's entry under `disks` over the machine's.
+
+An alert that is expected (a backup disk kept full, a busy build box) goes away by raising the
+threshold it crossed. `hostler machines threshold` writes it into `machines.toml` and keeps the
+file's comments and layout; the alerts follow at once, without waiting for the next read:
+
+```sh
+hostler machines threshold mbp --disk /Volumes/Backup --disk-percent 97   # this disk only
+hostler machines threshold mbp --disk /Volumes/Backup --disk-free-gb 5
+hostler machines threshold m4 --memory-percent 98 --cpu-percent 99        # the machine's
+hostler machines threshold mbp --disk /Volumes/Backup --reset             # the machine's again
+```
+
+`--disk-free-gb 0` also keeps a disk from alerting. `hostler machines show <name>` lists the thresholds
+in force (`limits`, and a `limit` line per disk of its own). Each alert in `--json` carries the
+threshold that fired (`limit`) and a disk alert its `mount`. The app's machine detail has
+**Change Threshold…** beside each alert, an **Alerts** switch per disk and a **Main disk** picker.
+An agent changes thresholds, switches or the main disk only when the operator asked.
 
 ## Power
 

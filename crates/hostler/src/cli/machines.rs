@@ -8,8 +8,8 @@ use clap::{Args, Subcommand};
 
 use crate::cli::output::{call, columns, errln, outln, report};
 use crate::contract::machines::{
-    MachineState, MachineView, MachinesSnapshot, PowerAction, PowerOutcome, PowerRequest,
-    PowerResult,
+    DiskAlert, MachineState, MachineThresholds, MachineView, MachinesSnapshot, MainDiskRequest,
+    PowerAction, PowerOutcome, PowerRequest, PowerResult, ThresholdsRequest,
 };
 use crate::contract::wire::Request;
 use crate::contract::{ErrorCode, HostlerError};
@@ -29,7 +29,7 @@ pub struct MachinesArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum MachinesCommand {
-    /// Every machine: state, CPU, memory, the fullest disk, disk load, alerts (the default).
+    /// Every machine: state, CPU, memory, the main disk, disk load, alerts (the default).
     List {
         /// Print the contract's JSON envelope.
         #[arg(long)]
@@ -59,6 +59,15 @@ pub enum MachinesCommand {
     Shutdown(PowerArgs),
     /// Reboot a machine.
     Reboot(PowerArgs),
+    /// Change when a machine's alerts fire: its own thresholds, or with --disk one disk's.
+    /// Writes machines.toml (comments kept); alerts follow at once.
+    Threshold(ThresholdArgs),
+    /// Switch one disk's alerts on or off; `default`: only the system disk alerts.
+    /// Writes machines.toml (comments kept); alerts follow at once.
+    Alerts(AlertsArgs),
+    /// The disk the machines list shows; without a mount, the system disk again.
+    /// Writes machines.toml (comments kept).
+    MainDisk(MainDiskArgs),
     /// Where `machines.toml` is and whether it is valid; `--example` prints a commented one.
     Config {
         /// Print a commented example configuration.
@@ -79,6 +88,64 @@ pub struct PowerArgs {
     /// Wait until the machine is up again (wake, reboot) or gone (sleep, hibernate, shutdown).
     #[arg(long)]
     pub wait: bool,
+    /// Print the contract's JSON envelope.
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct ThresholdArgs {
+    pub machine: String,
+    /// One disk, by its mount point as `hostler machines show` lists it (`/`, `/Volumes/Backup`,
+    /// `D:`); only --disk-percent and --disk-free-gb apply to it.
+    #[arg(long, value_name = "MOUNT")]
+    pub disk: Option<String>,
+    /// A disk alerts when it is at least this full (1–100) …
+    #[arg(long, value_name = "PERCENT", value_parser = clap::value_parser!(u8).range(1..=100))]
+    pub disk_percent: Option<u8>,
+    /// … and has less free space than this, in GB (0: never).
+    #[arg(long, value_name = "GB")]
+    pub disk_free_gb: Option<f64>,
+    /// Memory alerts at this share used (1–100).
+    #[arg(long, value_name = "PERCENT", value_parser = clap::value_parser!(u8).range(1..=100))]
+    pub memory_percent: Option<u8>,
+    /// CPU alerts at this load for three reads in a row (1–100).
+    #[arg(long, value_name = "PERCENT", value_parser = clap::value_parser!(u8).range(1..=100))]
+    pub cpu_percent: Option<u8>,
+    /// Remove what the machine (or with --disk, the disk) set, back to the defaults; values
+    /// given with it are written after.
+    #[arg(long)]
+    pub reset: bool,
+    /// Print the contract's JSON envelope.
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct AlertsArgs {
+    pub machine: String,
+    /// The disk's mount point as `hostler machines show` lists it (`/`, `D:`).
+    pub mount: String,
+    #[arg(value_enum)]
+    pub switch: AlertSwitch,
+    /// Print the contract's JSON envelope.
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Clone, Copy, Debug, clap::ValueEnum)]
+pub enum AlertSwitch {
+    On,
+    Off,
+    /// On for the system disk only.
+    Default,
+}
+
+#[derive(Debug, Args)]
+pub struct MainDiskArgs {
+    pub machine: String,
+    /// The disk's mount point as `hostler machines show` lists it; omit it for the system disk.
+    pub mount: Option<String>,
     /// Print the contract's JSON envelope.
     #[arg(long)]
     pub json: bool,
@@ -139,6 +206,9 @@ pub fn main(args: MachinesArgs) -> ExitCode {
             MachinesCommand::Hibernate(a) => power(PowerAction::Hibernate, a).await,
             MachinesCommand::Shutdown(a) => power(PowerAction::Shutdown, a).await,
             MachinesCommand::Reboot(a) => power(PowerAction::Reboot, a).await,
+            MachinesCommand::Threshold(a) => threshold(a).await,
+            MachinesCommand::Alerts(a) => alerts(a).await,
+            MachinesCommand::MainDisk(a) => main_disk(a).await,
             MachinesCommand::Config { .. } => unreachable!("handled above"),
         }
     })
@@ -200,6 +270,155 @@ fn config_main(example: bool, json: bool) -> ExitCode {
         },
     );
     if failed { ExitCode::FAILURE } else { code }
+}
+
+async fn threshold(args: ThresholdArgs) -> ExitCode {
+    let disk_free_bytes = match args.disk_free_gb {
+        Some(gb) if !(0.0..=config::MAX_FREE_GB).contains(&gb) => {
+            let e = HostlerError {
+                code: ErrorCode::BadRequest,
+                message: format!("--disk-free-gb {gb}: it must be 0–100000"),
+                details: serde_json::Value::Null,
+                recovery: None,
+            };
+            return report::<MachineView>(Err(e), args.json, |_| {});
+        }
+        Some(gb) => Some((gb * 1e9).round() as u64),
+        None => None,
+    };
+    let result = call::<MachinesSnapshot>(Request::MachinesThresholds(ThresholdsRequest {
+        machine: args.machine.clone(),
+        mount: args.disk.clone(),
+        disk_percent: args.disk_percent,
+        disk_free_bytes,
+        memory_percent: args.memory_percent,
+        cpu_percent: args.cpu_percent,
+        reset: args.reset,
+        alert: None,
+    }))
+    .await
+    .and_then(|s| machine_of(s, &args.machine));
+    if let (Ok(m), Some(mount)) = (&result, &args.disk) {
+        note_unseen(m, mount, "the threshold applies");
+    }
+    report(result, args.json, |m| {
+        print_thresholds(&m.thresholds);
+        if m.alerts.is_empty() {
+            outln!("  alerts   none");
+        }
+        for a in &m.alerts {
+            outln!("  alert    {}", safe(&a.message));
+        }
+    })
+}
+
+fn machine_of(s: MachinesSnapshot, name: &str) -> Result<MachineView, HostlerError> {
+    s.machines
+        .into_iter()
+        .find(|m| m.name == name)
+        .ok_or_else(|| unknown(name))
+}
+
+/// A mount point the last read did not see is likely a typo; the change is written anyway (the
+/// disk may be unplugged now).
+fn note_unseen(m: &MachineView, mount: &str, what: &str) {
+    if let Some(x) = &m.metrics
+        && !x.disks.iter().any(|d| d.mount == mount)
+    {
+        let seen: Vec<&str> = x.disks.iter().map(|d| d.mount.as_str()).collect();
+        errln!(
+            "[hostler] note: {} had no disk {} at its last read (it had {}); {what} once it \
+             shows up",
+            safe(&m.name),
+            safe(mount),
+            safe(&seen.join(", "))
+        );
+    }
+}
+
+async fn alerts(args: AlertsArgs) -> ExitCode {
+    let alert = match args.switch {
+        AlertSwitch::On => DiskAlert::On,
+        AlertSwitch::Off => DiskAlert::Off,
+        AlertSwitch::Default => DiskAlert::Default,
+    };
+    let result = call::<MachinesSnapshot>(Request::MachinesThresholds(ThresholdsRequest {
+        machine: args.machine.clone(),
+        mount: Some(args.mount.clone()),
+        disk_percent: None,
+        disk_free_bytes: None,
+        memory_percent: None,
+        cpu_percent: None,
+        reset: false,
+        alert: Some(alert),
+    }))
+    .await
+    .and_then(|s| machine_of(s, &args.machine));
+    let state = match args.switch {
+        AlertSwitch::On => "on",
+        AlertSwitch::Off => "off",
+        AlertSwitch::Default => "back to the default (on for the system disk only)",
+    };
+    if let Ok(m) = &result {
+        if !args.json {
+            outln!(
+                "{}: disk {} alerts {state}",
+                safe(&m.name),
+                safe(&args.mount)
+            );
+        }
+        note_unseen(m, &args.mount, "the switch applies");
+    }
+    report(result, args.json, |_| {})
+}
+
+async fn main_disk(args: MainDiskArgs) -> ExitCode {
+    let result = call::<MachinesSnapshot>(Request::MachinesMainDisk(MainDiskRequest {
+        machine: args.machine.clone(),
+        mount: args.mount.clone(),
+    }))
+    .await
+    .and_then(|s| machine_of(s, &args.machine));
+    if let Ok(m) = &result {
+        match &args.mount {
+            Some(mount) => {
+                if !args.json {
+                    outln!("{}: the main disk is {}", safe(&m.name), safe(mount));
+                }
+                note_unseen(m, mount, "the list shows it");
+            }
+            None if !args.json => {
+                outln!("{}: the main disk is the system disk again", safe(&m.name))
+            }
+            None => {}
+        }
+    }
+    report(result, args.json, |_| {})
+}
+
+/// `90% full and under 20.0 GB free`.
+fn disk_rule(percent: u8, free_bytes: u64) -> String {
+    if free_bytes == 0 {
+        "never (free space limit 0)".to_owned()
+    } else {
+        format!("{percent}% full and under {} free", human_bytes(free_bytes))
+    }
+}
+
+fn print_thresholds(t: &MachineThresholds) {
+    outln!(
+        "  limits   disk {} · memory {}% · CPU {}%",
+        disk_rule(t.disk_percent, t.disk_free_bytes),
+        t.memory_percent,
+        t.cpu_percent
+    );
+    for d in t.disks.iter().filter(|d| d.own_thresholds) {
+        outln!(
+            "  limit    {} {}",
+            safe(&d.mount),
+            disk_rule(d.disk_percent, d.disk_free_bytes)
+        );
+    }
 }
 
 async fn power(action: PowerAction, args: PowerArgs) -> ExitCode {
@@ -366,7 +585,11 @@ fn print_list(s: &MachinesSnapshot) {
                     (Some(p), Some(t)) => format!("{p}% of {}", human_bytes(t)),
                     _ => "-".into(),
                 });
-                row.push(match x.fullest_disk() {
+                let main = m
+                    .main_disk
+                    .as_ref()
+                    .and_then(|mount| x.disks.iter().find(|d| &d.mount == mount));
+                row.push(match main {
                     Some(d) => format!(
                         "{}% {} ({} free)",
                         d.used_percent,
@@ -515,11 +738,18 @@ fn print_show(m: &MachineView) {
         }
         for d in &x.disks {
             outln!(
-                "  disk     {} {}% used, {} free of {}",
+                "  disk     {} {}% used, {} free of {}{}{} · alerts {}",
                 safe(&d.mount),
                 d.used_percent,
                 human_bytes(d.free_bytes),
-                human_bytes(d.total_bytes)
+                human_bytes(d.total_bytes),
+                if d.system { " · system" } else { "" },
+                if m.main_disk.as_ref() == Some(&d.mount) {
+                    " · main"
+                } else {
+                    ""
+                },
+                if d.alerts { "on" } else { "off" }
             );
         }
         let mut io = Vec::new();
@@ -539,6 +769,7 @@ fn print_show(m: &MachineView) {
     for a in &m.alerts {
         outln!("  alert    {}", safe(&a.message));
     }
+    print_thresholds(&m.thresholds);
     if let Some(p) = &m.pending {
         outln!("  power    {} sent {}", p.action.as_str(), ago(p.since_ms));
     }

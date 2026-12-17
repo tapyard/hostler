@@ -1056,6 +1056,8 @@ fn service_keeps(name: &std::ffi::OsStr) -> bool {
     const BOTH: &[&str] = &[
         "HOSTLER_HOME",
         "HOSTLER_LOOKY_LEDGER",
+        // P7d T5: turns the update check off (CI); `HOSTLER_*` is reserved already.
+        "HOSTLER_UPDATE_CHECK",
         "RUST_LOG",
         "ANDROID_HOME",
         "ANDROID_SDK_ROOT",

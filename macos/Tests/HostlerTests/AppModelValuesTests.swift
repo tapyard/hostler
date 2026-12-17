@@ -58,6 +58,31 @@ import Testing
         #expect(host.revealPanelCount == 1)
     }
 
+    @Test func aboutBeforeTheFirstWindowDefersOpeningToThePopover() {
+        let host = FakeStatusItemHost()
+        let model = AppModel(env: .fake(makeStatusItem: { _ in host }))
+        model.start()
+        model.open(.about)
+        #expect(model.aboutRequested)
+        #expect(host.revealPanelCount == 1)
+        #expect(model.requestedSection == nil)
+    }
+
+    @Test func aboutOpensDirectlyAndDoesNotBlockOpeningSecrets() {
+        let raiser = FakeWindowRaiser()
+        raiser.hasEligibleWindows = true
+        let model = AppModel(env: .fake(windowRaiser: raiser))
+        var opened: [String] = []
+        model.openAboutWindow = { opened.append(WindowID.about) }
+        model.openMainWindow = { opened.append(WindowID.main) }
+        model.open(.about)
+        #expect(!model.aboutRequested)
+        model.open(.secrets)
+        #expect(model.requestedSection == .secrets)
+        #expect(opened == [WindowID.about, WindowID.main])
+        #expect(raiser.raiseAllCount == 0)
+    }
+
     @Test func aQueueNotificationRaisesOrOpensTheWindow() {
         let raiser = FakeWindowRaiser()
         let host = FakeStatusItemHost()
@@ -69,6 +94,7 @@ import Testing
         #expect(opened == 1)
         #expect(model.requestedSection == .queue)
         raiser.hasEligibleWindows = true
+        raiser.hasMainWindow = true
         model.open(.device(ResourceId(rawValue: "android:R5")))
         #expect(raiser.raiseAllCount == 1)
         #expect(opened == 1)
@@ -155,4 +181,7 @@ import Testing
         return await withCheckedContinuation { continuation = $0 }
     }
     func finish(_ url: URL?) { continuation?.resume(returning: url); continuation = nil }
+    func chooseArchive(message: String) async -> URL? { nil }
+    func chooseSaveLocation(message: String, defaultName: String) async -> URL? { nil }
+    func moveToTrash(_ url: URL) async -> Bool { false }
 }

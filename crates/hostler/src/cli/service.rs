@@ -1,15 +1,19 @@
-//! `hostler service run | start | stop | restart | status` (plan Task 6). Lifecycle methods are
-//! used against any contract version; after a restart `secrets.status` is read best-effort to
-//! report that the database locked again (its failure is ignored, so an older service still works).
+//! `hostler service run | start | stop | restart | status | updates` (plan Task 6). Lifecycle
+//! methods are used against any contract version; after a restart `secrets.status` is read
+//! best-effort to report that the database locked again (its failure is ignored, so an older
+//! service still works).
 
 use std::process::ExitCode;
+use std::time::Duration;
 
 use clap::Subcommand;
+use tokio::time::Instant;
 
 use crate::cli::output::{errln, out_json, outln};
 use crate::client::{Client, Replace, is_sandbox_denied, socket_display};
 use crate::contract::heavy::{HeavyEntry, ServiceStatus};
 use crate::contract::secrets::{LockState, SecretsStatus};
+use crate::contract::updates::{UpdateCheckRequest, UpdateStatus};
 use crate::contract::wire::Request;
 use crate::contract::{CONTRACT_VERSION, Envelope, ErrorCode, HostlerError};
 use crate::paths::Paths;
@@ -77,6 +81,19 @@ pub enum ServiceCommand {
     Status {
         #[arg(long)]
         json: bool,
+    },
+    /// Show the daily update check: the latest hostler on crates.io and how to update. It reads
+    /// hostler's list of versions from index.crates.io; nothing about you or this machine is sent.
+    Updates {
+        /// Turn the daily check on.
+        #[arg(long, conflicts_with = "off")]
+        on: bool,
+        /// Turn the daily check off.
+        #[arg(long)]
+        off: bool,
+        /// Check now (at most once a minute).
+        #[arg(long)]
+        check_now: bool,
     },
 }
 
@@ -152,6 +169,10 @@ pub fn main(command: ServiceCommand) -> ExitCode {
                 Err(code) => code,
             },
             ServiceCommand::Status { json } => status(&paths, json).await,
+            ServiceCommand::Updates { on, off, check_now } => {
+                let enabled = (on || off).then_some(on);
+                updates(&paths, enabled, check_now).await
+            }
         }
     })
 }
@@ -511,6 +532,9 @@ async fn status(paths: &Paths, json: bool) -> ExitCode {
                 s.running_heavy,
                 s.waiting_heavy
             );
+            if let Some(line) = s.update.as_ref().and_then(update_available_line) {
+                outln!("  {line}");
+            }
         }
         None if code == NOT_RUNNING || registration == RegistrationState::Outdated => {
             outln!("hostler service: not running");
@@ -531,6 +555,144 @@ async fn status(paths: &Paths, json: bool) -> ExitCode {
         outln!("  {text}");
     }
     ExitCode::from(code)
+}
+
+/// `service updates`: sets and checks through `service.update_check`, then prints the state.
+async fn updates(paths: &Paths, enabled: Option<bool>, now: bool) -> ExitCode {
+    let status = async {
+        let mut client =
+            Client::connect_or_start(paths, &OsManager, crate::cli::REPLACE_ON_START).await?;
+        if !now {
+            return Ok((update_call(&mut client, enabled, false).await?, false));
+        }
+        let before = update_call(&mut client, None, false).await?;
+        check_now(before, CHECK_WAIT, async |now| {
+            update_call(&mut client, if now { enabled } else { None }, now).await
+        })
+        .await
+    }
+    .await;
+    match status {
+        Ok((status, timed_out)) => {
+            if timed_out {
+                errln!("[hostler] the update check timed out; showing the last known status");
+            }
+            for line in update_lines(&status, now_ms()) {
+                outln!("{line}");
+            }
+            if now
+                && !status.enabled
+                && status.error.as_deref() != Some(crate::service::updates::FORCED_OFF)
+            {
+                errln!(
+                    "[hostler] the update check is off; turn it on with: hostler service updates --on"
+                );
+            }
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            print_error(&e);
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// How long `service updates --check-now` waits for a check the service still runs (curl's
+/// own limit is 20 s).
+const CHECK_WAIT: Duration = Duration::from_secs(25);
+
+async fn update_call(
+    client: &mut Client,
+    enabled: Option<bool>,
+    now: bool,
+) -> Result<UpdateStatus, HostlerError> {
+    let value = client
+        .call(Request::ServiceUpdateCheck(UpdateCheckRequest {
+            enabled,
+            now,
+        }))
+        .await?;
+    serde_json::from_value(value).map_err(|e| HostlerError {
+        code: ErrorCode::Internal,
+        message: format!("unreadable service.update_check answer: {e}"),
+        details: serde_json::json!({}),
+        recovery: None,
+    })
+}
+
+/// The service throttles starts, but timestamps completions. Only a reply that used the
+/// service wait budget suggests a pending check, regardless of the previous result's age.
+async fn check_now(
+    mut status: UpdateStatus,
+    budget: Duration,
+    mut call: impl AsyncFnMut(bool) -> Result<UpdateStatus, HostlerError>,
+) -> Result<(UpdateStatus, bool), HostlerError> {
+    let checked = status.checked_at_ms;
+    let start = Instant::now();
+    let result = tokio::time::timeout_at(start + budget, async {
+        status = call(true).await?;
+        if start.elapsed() >= service::updates::NOW_ANSWER_BOUND {
+            while status.enabled && status.checked_at_ms == checked {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                status = call(false).await?;
+            }
+        }
+        Ok::<_, HostlerError>(())
+    })
+    .await;
+    match result {
+        Ok(done) => done.map(|()| (status, false)),
+        Err(_) => Ok((status, true)),
+    }
+}
+
+/// `update: 0.0.10 available` for `service status`, when there is one.
+fn update_available_line(update: &UpdateStatus) -> Option<String> {
+    let latest = update.latest.as_deref().filter(|_| update.available)?;
+    Some(format!(
+        "update: {} available",
+        crate::secrets::sanitize_for_terminal(latest)
+    ))
+}
+
+/// `updates: on · latest 0.0.9 (checked 2 h ago) · you have 0.0.8 — update: cargo install
+/// hostler --locked`, then the last check's error when there is one.
+fn update_lines(status: &UpdateStatus, now_ms: i64) -> Vec<String> {
+    let clean = crate::secrets::sanitize_for_terminal;
+    let mut line = format!("updates: {}", if status.enabled { "on" } else { "off" });
+    match (&status.latest, status.checked_at_ms) {
+        (Some(latest), Some(at)) => {
+            line += &format!(" · latest {} (checked {})", clean(latest), ago(now_ms - at));
+        }
+        (Some(latest), None) => line += &format!(" · latest {}", clean(latest)),
+        (None, Some(at)) => line += &format!(" · checked {}", ago(now_ms - at)),
+        (None, None) => line += " · not checked yet",
+    }
+    line += &format!(" · you have {}", clean(&status.current));
+    if status.available {
+        line += " — update: cargo install hostler --locked";
+    }
+    let mut lines = vec![line];
+    if let Some(error) = &status.error {
+        lines.push(format!("  last check: {}", clean(error)));
+    }
+    lines
+}
+
+fn ago(ms: i64) -> String {
+    let minutes = ms.max(0) / 60_000;
+    match minutes {
+        0 => "just now".into(),
+        1..=59 => format!("{minutes} min ago"),
+        60..=2879 => format!("{} h ago", minutes / 60),
+        _ => format!("{} d ago", minutes / 1440),
+    }
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64)
 }
 
 /// The status envelope as P1 froze it, plus `registration_notes` beside it when there are any
@@ -636,6 +798,7 @@ mod tests {
     fn older_service_note_names_the_ways_to_restart() {
         let status = |contract, version: &str| ServiceStatus {
             exe: None,
+            update: None,
             instance: None,
             service_version: version.into(),
             contract_version: contract,
@@ -688,9 +851,112 @@ mod tests {
         assert!(text.contains("a lease's claim stays"), "{text}");
     }
 
+    #[test]
+    fn update_lines_name_the_latest_the_age_and_the_command() {
+        let mut status = crate::contract::updates::sample();
+        status.current = "0.0.8".into();
+        let now = status.checked_at_ms.unwrap() + 2 * 3_600_000 + 5;
+        assert_eq!(
+            update_lines(&status, now),
+            [
+                "updates: on · latest 0.0.9 (checked 2 h ago) · you have 0.0.8 — update: cargo \
+              install hostler --locked"
+            ]
+        );
+        assert_eq!(
+            update_available_line(&status).as_deref(),
+            Some("update: 0.0.9 available")
+        );
+        status.available = false;
+        status.enabled = false;
+        status.error = Some("index.crates.io did not answer: \u{1b}[2Jx".into());
+        let lines = update_lines(&status, now);
+        assert_eq!(
+            lines[0],
+            "updates: off · latest 0.0.9 (checked 2 h ago) · you have 0.0.8"
+        );
+        assert!(lines[1].starts_with("  last check: index.crates.io did not answer"));
+        assert!(!lines[1].contains('\u{1b}'));
+        assert_eq!(update_available_line(&status), None);
+        status.latest = None;
+        status.checked_at_ms = None;
+        assert_eq!(
+            update_lines(&status, now)[0],
+            "updates: off · not checked yet · you have 0.0.8"
+        );
+        assert_eq!(ago(59_999), "just now");
+        assert_eq!(ago(3 * 60_000), "3 min ago");
+        assert_eq!(ago(3 * 86_400_000), "3 d ago");
+    }
+
+    #[tokio::test]
+    async fn an_immediate_cooldown_reply_never_polls_even_after_a_clock_jump() {
+        let before = crate::contract::updates::sample();
+        let reply = check_now(before.clone(), CHECK_WAIT, async |now| {
+            assert!(now);
+            Ok(before.clone())
+        })
+        .await
+        .unwrap();
+        assert_eq!(reply, (before, false));
+    }
+
+    #[tokio::test]
+    async fn two_slow_checks_can_finish_less_than_a_minute_apart() {
+        let mut status = crate::contract::updates::sample();
+        status.checked_at_ms = None;
+        // Starts at 0 and 61 s, finishes at 10 and 66 s. The first result is still recent
+        // by the wall clock when the second reply reaches the CLI.
+        let first = now_ms() - 51_000;
+        for (at, version) in [(first, "0.0.10"), (first + 56_000, "0.0.11")] {
+            let (after, expired) = check_now(status.clone(), CHECK_WAIT, async |now| {
+                let mut reply = status.clone();
+                if now {
+                    tokio::time::sleep(service::updates::NOW_ANSWER_BOUND).await;
+                } else {
+                    reply.latest = Some(version.into());
+                    reply.checked_at_ms = Some(at);
+                    reply.revision += 1;
+                }
+                Ok(reply)
+            })
+            .await
+            .unwrap();
+            assert!(!expired);
+            assert!(update_lines(&after, at)[0].contains(&format!("latest {version} ")));
+            status = after;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_stalled_poll_expires_with_the_last_good_status() {
+        let before = crate::contract::updates::sample();
+        let mut last = before.clone();
+        last.revision += 1;
+        let mut polling = false;
+        let budget = service::updates::NOW_ANSWER_BOUND + Duration::from_secs(1);
+        let reply = tokio::time::timeout(
+            budget + Duration::from_secs(1),
+            check_now(before, budget, async |now| {
+                if now {
+                    tokio::time::sleep(service::updates::NOW_ANSWER_BOUND).await;
+                    return Ok(last.clone());
+                }
+                polling = true;
+                std::future::pending().await
+            }),
+        )
+        .await
+        .expect("the final read outlived the deadline")
+        .unwrap();
+        assert!(polling);
+        assert_eq!(reply, (last, true));
+    }
+
     fn running() -> ServiceStatus {
         ServiceStatus {
             exe: None,
+            update: None,
             instance: None,
             service_version: "0.0.1".into(),
             contract_version: CONTRACT_VERSION,

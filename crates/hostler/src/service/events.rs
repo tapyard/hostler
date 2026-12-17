@@ -139,7 +139,7 @@ impl EventBus {
         EVENTS_CAPACITY
     }
 
-    /// Commits a captured request or record event (never a snapshot: those go through
+    /// Commits a request, update or record event (never a snapshot: those go through
     /// `publish_snapshot`). Returns its number. No receivers is fine.
     pub fn publish(&self, event: Event) -> u64 {
         debug_assert!(
@@ -254,7 +254,8 @@ fn key_of(seq: u64, event: &Event) -> Key {
         | Event::DevicesChanged(_)
         | Event::SecretsLockChanged(_)
         | Event::ProjectsChanged(_)
-        | Event::MachinesChanged(_) => Key::Snapshot(event.kind()),
+        | Event::MachinesChanged(_)
+        | Event::ServiceUpdateChanged(_) => Key::Snapshot(event.kind()),
         Event::SecretRequestChanged(info) => Key::Request(event.kind(), info.id.clone()),
         Event::AccountRequestChanged(info) => Key::Request(event.kind(), info.id.clone()),
         Event::ClaimsSeized(_) | Event::DevicesInstalled(_) => Key::Record(seq),
@@ -598,9 +599,13 @@ mod tests {
         next(request("a", RequestState::Stored), &mut pending); // 4
         next(queue(), &mut pending); // 5
         next(seizure(), &mut pending); // 6
+        let mut status = crate::contract::updates::sample();
+        next(Event::ServiceUpdateChanged(status.clone()), &mut pending); // 7
+        status.revision += 1;
+        next(Event::ServiceUpdateChanged(status), &mut pending); // 8
         let got = drain(&mut pending);
         let seqs: Vec<u64> = got.iter().map(|(s, _)| *s).collect();
-        assert_eq!(seqs, [3, 4, 5, 6]);
+        assert_eq!(seqs, [3, 4, 5, 6, 8]);
         assert!(
             matches!(&got[1].1, Event::SecretRequestChanged(i) if i.state == RequestState::Stored)
         );

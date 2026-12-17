@@ -12,6 +12,11 @@ struct MachineDetailView: View {
 
     @State private var expanded: Set<String> = ["system", "disks", "alerts", "power", "history"]
     @State private var power = PowerFlow()
+    @State private var threshold: ThresholdEdit?
+    /// A switch or the picker the service refused.
+    @State private var diskFailure: ActionFailure?
+    /// A disk change being sent: the switches and the picker wait for its answer.
+    @State private var diskBusy = false
 
     private var machine: MachineView? {
         store.model.machines?.machines.first { $0.name == name }
@@ -55,6 +60,10 @@ struct MachineDetailView: View {
             }
         }
         .powerFlow(power, actions: actions)
+        .sheet(item: $threshold) { edit in
+            ThresholdSheet(edit: edit, actions: actions)
+        }
+        .actionFailureAlert($diskFailure)
     }
 
     // MARK: The header
@@ -187,35 +196,99 @@ struct MachineDetailView: View {
     // MARK: Disks
 
     private func disks(_ machine: MachineView) -> some View {
-        let rows = diskRows(machine.metrics)
+        let rows = diskRows(machine.metrics, mainDisk: machine.mainDisk)
         return GroupedSection(title: String(localized: "Disks"), count: rows.count,
                               isExpanded: expandedBinding("disks")) {
-            if rows.isEmpty {
-                EmptyLine(text: String(localized: "No disk read yet."))
-            } else {
-                VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 10) {
+                mainDiskPicker(machine)
+                if rows.isEmpty {
+                    EmptyLine(text: String(localized: "No disk read yet."))
+                } else {
                     ForEach(rows) { disk in
-                        VStack(alignment: .leading, spacing: 3) {
-                            HStack {
-                                Text(disk.mount)
-                                    .font(.system(.callout, design: .monospaced))
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
-                                Spacer(minLength: 8)
-                                Text(disk.text)
-                                    .secondaryCaption()
-                                    .monospacedDigit()
-                            }
-                            ProgressView(value: disk.fraction)
-                                .progressViewStyle(.linear)
-                                .tint(disk.usedPercent >= 90 ? .red : .accentColor)
-                                .accessibilityHidden(true)
-                        }
-                        .accessibilityElement(children: .ignore)
-                        .accessibilityLabel("\(disk.mount): \(disk.text)")
+                        diskRow(disk, machine: machine)
                     }
                 }
             }
+        }
+    }
+
+    private func mainDiskPicker(_ machine: MachineView) -> some View {
+        let selection = Binding<String>(
+            get: { machine.mainDiskSetting ?? "" },
+            set: { id in
+                let mount = id.isEmpty ? nil : id
+                guard mount != machine.mainDiskSetting else { return }
+                sendDiskChange { await actions.setMainDisk(machine: machine.name, mount: mount) }
+            })
+        return VStack(alignment: .leading, spacing: 3) {
+            Picker(String(localized: "Main disk"), selection: selection) {
+                ForEach(mainDiskOptions(machine)) { option in
+                    Text(option.title).tag(option.id)
+                }
+            }
+            .fixedSize()
+            .disabled(diskBusy)
+            .help(mainDiskCommand(machine: machine.name))
+            .accessibilityIdentifier("machine.mainDisk")
+            Text(mainDiskCaption)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func diskRow(_ disk: DiskRow, machine: MachineView) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 8) {
+                HStack(spacing: 6) {
+                    Text(disk.mount)
+                        .font(.system(.callout, design: .monospaced))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    ForEach(disk.marks, id: \.self) { mark in
+                        Text(mark)
+                            .font(.caption2.weight(.medium))
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(.quaternary, in: Capsule())
+                    }
+                    Spacer(minLength: 8)
+                    Text(disk.text)
+                        .secondaryCaption()
+                        .monospacedDigit()
+                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(disk.accessibilityText)
+                Toggle(String(localized: "Alerts"), isOn: Binding(
+                    get: { disk.alerts },
+                    set: { on in
+                        sendDiskChange {
+                            await actions.setThresholds(disk.alertRequest(machine: machine.name, on: on))
+                        }
+                    }))
+                    .toggleStyle(.switch)
+                    .controlSize(.mini)
+                    .disabled(diskBusy)
+                    .help(disk.alertCommand(machine: machine.name, on: !disk.alerts))
+                    .accessibilityLabel("Alerts for \(disk.mount)")
+                    .accessibilityIdentifier("disk.alerts.\(disk.mount)")
+            }
+            ProgressView(value: disk.fraction)
+                .progressViewStyle(.linear)
+                .tint(disk.usedPercent >= 90 ? .red : .accentColor)
+                .accessibilityHidden(true)
+        }
+        // `.contain`, not `.ignore`: the Alerts switch stays reachable (P-20).
+        .accessibilityElement(children: .contain)
+    }
+
+    /// Sends a switch's or the picker's change; a refusal shows as an alert. The new state
+    /// arrives with the answer's `machines.changed`.
+    private func sendDiskChange(_ send: @escaping @MainActor () async -> ActionFailure?) {
+        diskBusy = true
+        Task { @MainActor in
+            diskFailure = await send()
+            diskBusy = false
         }
     }
 
@@ -241,8 +314,16 @@ struct MachineDetailView: View {
                                 .font(.callout)
                                 .textSelection(.enabled)
                             Spacer(minLength: 0)
+                            if let edit = ThresholdEdit(alert: alert, machine: machine) {
+                                Button(String(localized: "Change Threshold…")) {
+                                    threshold = edit
+                                }
+                                .controlSize(.small)
+                                .help(String(localized: "When this alert fires — hostler machines threshold \(machine.name)"))
+                                .accessibilityIdentifier("alert.threshold")
+                            }
                         }
-                        .accessibilityElement(children: .combine)
+                        .accessibilityElement(children: .contain)
                     }
                 }
             }

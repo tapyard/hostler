@@ -3,6 +3,7 @@
 //! `hostler machines` and the app show them.
 
 pub mod config;
+pub mod edit;
 pub mod power;
 pub mod probe;
 pub mod run;

@@ -26,6 +26,16 @@ import Testing
         #expect(device == "device:android:1")
     }
 
+    @Test func aReplacementOpensSecretsAndAboutLeavesTheSectionAlone() {
+        var section: WindowSection? = .queue
+        var device: String?
+        var machine: String?
+        SectionRouting.apply(.secrets, section: &section, device: &device, machine: &machine)
+        #expect(section == .secrets)
+        SectionRouting.apply(.about, section: &section, device: &device, machine: &machine)
+        #expect(section == .secrets)
+    }
+
     @Test func aRequestClickChangesNothingHere() {
         var section: WindowSection? = .projects
         var device: String? = "kept"

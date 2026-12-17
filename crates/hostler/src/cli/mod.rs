@@ -195,6 +195,8 @@ fn sensitive_command<I: IntoIterator<Item = OsString>>(args: I) -> Option<&'stat
         ["unlock", ..] => Some("unlock"),
         ["secret", "set", ..] => Some("secret set"),
         ["secret", "import", ..] => Some("secret import"),
+        ["secret", "export", ..] => Some("secret export"),
+        ["secret", "import-archive", ..] => Some("secret import-archive"),
         ["account", "set", ..] => Some("account set"),
         // A pasted value can follow either option, in any spelling, anywhere on the line.
         ["run", rest @ ..] if rest.iter().any(|word| secret_argument(word)) => Some("run"),
@@ -219,7 +221,7 @@ mod tests {
     }
 
     #[test]
-    fn sensitive_commands_are_unlock_set_and_import() {
+    fn sensitive_commands_include_secrets_and_transfers() {
         assert_eq!(sensitive(&["hostler", "unlock"]), Some("unlock"));
         assert_eq!(
             sensitive(&["hostler", "secret", "set", "API_KEY"]),
@@ -228,6 +230,14 @@ mod tests {
         assert_eq!(
             sensitive(&["hostler", "secret", "import", "f.env"]),
             Some("secret import")
+        );
+        assert_eq!(
+            sensitive(&["hostler", "secret", "export", "x"]),
+            Some("secret export")
+        );
+        assert_eq!(
+            sensitive(&["hostler", "secret", "import-archive", "x"]),
+            Some("secret import-archive")
         );
         assert_eq!(sensitive(&["hostler", "unlocker"]), None);
         assert_eq!(sensitive(&["hostler", "secret", "list"]), None);

@@ -3,6 +3,46 @@ import SwiftUI
 
 /// The window's sidebar (spec §9.3, DeviceDeck's structure): the top group, one section per
 /// project with a row per workspace, and the footer with the service's state and Refresh.
+/// The database's lock state (owner, 2026-12-17): a capsule beside the Secrets page's title —
+/// green open lock "Unlocked", red closed lock "Locked", grey "No database". The sidebar row
+/// shows only the lock symbol, in the same colour.
+struct SecretsLockBadge: View {
+    let state: LockState
+
+    var body: some View {
+        Label(Self.text(state), systemImage: Self.symbol(state))
+            .labelStyle(.titleAndIcon)
+            .font(.callout.weight(.semibold))
+            .foregroundStyle(Self.color(state))
+            .padding(.horizontal, 8)
+            .padding(.vertical, 2)
+            .background(Self.color(state).opacity(0.15), in: Capsule())
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(String(localized: "Secrets: \(Self.text(state))"))
+            .accessibilityIdentifier("secrets.lockBadge")
+    }
+
+    static func symbol(_ state: LockState) -> String {
+        state == .unlocked ? "lock.open.fill" : "lock.fill"
+    }
+
+    static func text(_ state: LockState) -> String {
+        switch state {
+        case .unlocked: String(localized: "Unlocked")
+        case .locked: String(localized: "Locked")
+        case .missing: String(localized: "No database")
+        }
+    }
+
+    static func color(_ state: LockState) -> Color {
+        switch state {
+        case .unlocked: .green
+        case .locked: .red
+        case .missing: .secondary
+        }
+    }
+}
+
 struct SidebarView: View {
     let store: HostlerStore?
     @Binding var section: WindowSection?
@@ -13,12 +53,21 @@ struct SidebarView: View {
             Section {
                 ForEach(WindowSection.topLevel, id: \.self) { entry in
                     Label {
-                        Text(entry.title)
+                        HStack(spacing: 6) {
+                            Text(entry.title)
+                            if entry == .secrets, let state = store?.model.secrets?.state {
+                                Spacer(minLength: 4)
+                                Image(systemName: SecretsLockBadge.symbol(state))
+                                    .font(.caption)
+                                    .foregroundStyle(SecretsLockBadge.color(state))
+                                    .accessibilityHidden(true)
+                            }
+                        }
                     } icon: {
                         entry.icon.image
                     }
                     .tag(entry)
-                    .accessibilityLabel(entry.title)
+                    .accessibilityLabel(accessibilityTitle(entry))
                     .accessibilityIdentifier("sidebar.\(entry.id)")
                 }
             }
@@ -212,5 +261,13 @@ struct SidebarFooter: View {
         }
         return footerDetailText(lastEventAt: store.lastEventAt, now: now,
                                 syncState: store.syncState)
+    }
+}
+
+extension SidebarView {
+    /// "Secrets: Locked" for VoiceOver; other rows read their title.
+    func accessibilityTitle(_ entry: WindowSection) -> String {
+        guard entry == .secrets, let state = store?.model.secrets?.state else { return entry.title }
+        return String(localized: "Secrets: \(SecretsLockBadge.text(state))")
     }
 }

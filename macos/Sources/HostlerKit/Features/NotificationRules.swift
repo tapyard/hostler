@@ -12,6 +12,10 @@ public enum NotificationKind: String, CaseIterable, Codable, Sendable {
     case seizure
     /// A new alert on one of the person's machines (`machines.toml`, P7).
     case machineAlert
+    /// A newer hostler is published (`UpdateStatus`, P7d R4); once per version per home.
+    case updateAvailable
+    /// The secrets database was replaced (`SecretsStatus.replaced_files` grew, P7d R2.2b).
+    case databaseReplaced
 }
 
 /// Which kinds notify. All on by default; Task 9's settings view stores it.
@@ -21,6 +25,8 @@ public struct NotificationSettings: Equatable, Codable, Sendable {
     public var stuckTask = true
     public var seizure = true
     public var machineAlert = true
+    public var updateAvailable = true
+    public var databaseReplaced = true
 
     public init() {}
 
@@ -32,6 +38,8 @@ public struct NotificationSettings: Equatable, Codable, Sendable {
         stuckTask = try container.decodeIfPresent(Bool.self, forKey: .stuckTask) ?? true
         seizure = try container.decodeIfPresent(Bool.self, forKey: .seizure) ?? true
         machineAlert = try container.decodeIfPresent(Bool.self, forKey: .machineAlert) ?? true
+        updateAvailable = try container.decodeIfPresent(Bool.self, forKey: .updateAvailable) ?? true
+        databaseReplaced = try container.decodeIfPresent(Bool.self, forKey: .databaseReplaced) ?? true
     }
 
     public func allows(_ kind: NotificationKind) -> Bool {
@@ -41,15 +49,19 @@ public struct NotificationSettings: Equatable, Codable, Sendable {
         case .stuckTask: stuckTask
         case .seizure: seizure
         case .machineAlert: machineAlert
+        case .updateAvailable: updateAvailable
+        case .databaseReplaced: databaseReplaced
         }
     }
 }
 
-/// Where a click on a notification leads (spec §9.4: the popover or the matching section).
+/// Where a click on a notification leads (spec §9.4).
 public enum NotificationTarget: Hashable, Sendable {
     case popover
     case device(ResourceId)
     case queue
+    case secrets
+    case about
     /// The Machines section with this machine selected.
     case machine(String)
 }
@@ -102,6 +114,8 @@ public struct NotificationFacts: Equatable, Sendable {
     public var seizures: [String: SeizureFact]?
     /// The machines' alerts, by subject key (`machine-alert:<machine>|<kind>`).
     public var machineAlerts: [String: MachineAlertFact]?
+    /// The kept `hostler.kdbx.replaced-*` files (display paths).
+    public var replacedFiles: Set<String>?
 
     public init(unregisteredDevices: [ResourceId: DeviceInfo]? = nil,
                 pendingSecretRequests: [String: SecretRequestInfo]? = nil,
@@ -141,6 +155,9 @@ public struct NotificationFacts: Equatable, Sendable {
         }
         if let since = seizuresSinceMs, model.service != nil {
             seizures = Self.seizures(of: model, since: since)
+        }
+        if let secrets = model.secrets {
+            replacedFiles = Set(secrets.replacedFiles)
         }
         if let machines = model.machines {
             var alerts: [String: MachineAlertFact] = [:]
@@ -188,6 +205,7 @@ public struct NotificationFacts: Equatable, Sendable {
         for id in (stuckTasks ?? [:]).keys { ids.insert("stuck:\(id)") }
         for key in (seizures ?? [:]).keys { ids.insert(key) }
         for key in (machineAlerts ?? [:]).keys { ids.insert(key) }
+        for path in replacedFiles ?? [] { ids.insert("replaced:\(path)") }
         return ids
     }
 }
@@ -309,6 +327,14 @@ public enum NotificationRules {
                 consider(key, baseline: old == nil, kind: .machineAlert) { machineAlert(fact, id: key) }
             }
         }
+        if let files = new.replacedFiles {
+            let old = old.replacedFiles
+            for path in files.sorted() where old?.contains(path) != true {
+                consider("replaced:\(path)", baseline: old == nil, kind: .databaseReplaced) {
+                    databaseReplaced(path)
+                }
+            }
+        }
         notified.settle(current: new.subjects, notified: posted)
         return (notes, notified)
     }
@@ -379,6 +405,63 @@ public enum NotificationRules {
             target: .machine(fact.machine))
     }
 
+    /// The body names the kept file by its last component only (P2-6): hostler made the name.
+    ///
+    /// Only a name of the shape hostler writes (`hostler.kdbx.replaced-<yyyyMMddTHHmmssZ>`, with
+    /// an optional `-<n>` on a clash) is shown: any other file the list picked up is named by
+    /// someone else, and Notification Center would keep its text.
+    static func databaseReplaced(_ path: String) -> AppNotification {
+        let name = path.split(separator: "/").last.map(String.init) ?? path
+        let body = if isReplacedName(name) {
+            String(localized: "The old one is kept as \(name). If you did not do this, check which program did.",
+                   table: "About")
+        } else {
+            String(localized: "The old one is kept beside it. If you did not do this, check which program did.",
+                   table: "About")
+        }
+        return AppNotification(
+            kind: .databaseReplaced, id: "replaced:\(path)",
+            title: String(localized: "The secrets database was replaced", table: "About"),
+            body: body, target: .secrets)
+    }
+
+    static func isReplacedName(_ name: String) -> Bool {
+        name.wholeMatch(of: /hostler\.kdbx\.replaced-[0-9]{8}T[0-9]{6}Z(-[1-9][0-9]{0,5})?/) != nil
+    }
+
+    /// `MAJOR.MINOR.PATCH` as numbers; `nil` for anything else.
+    static func versionNumbers(_ version: String) -> [UInt64]? {
+        let parts = version.split(separator: ".", omittingEmptySubsequences: false)
+        let numbers = parts.compactMap { part in
+            part.allSatisfy(\.isASCII) ? UInt64(part) : nil
+        }
+        return parts.count == 3 && numbers.count == 3 ? numbers : nil
+    }
+
+    static func isNewerVersion(_ version: String, than mark: String?) -> Bool {
+        guard let numbers = versionNumbers(version) else { return false }
+        guard let last = mark.flatMap(versionNumbers) else { return true }
+        return last.lexicographicallyPrecedes(numbers)
+    }
+
+    /// The update notice (P7d R4): once per new version per home, only while the check is on
+    /// and its last run did not fail. `lastNotified` is a high-water mark: a version at or
+    /// below it (a newer release yanked, then unyanked) never notifies again. Returns the
+    /// notice (`nil` when the kind is off) and the version to remember, or `nil, nil` when
+    /// there is nothing new.
+    public static func updateNotice(_ update: UpdateStatus?, lastNotified: String?,
+                                    settings: NotificationSettings) -> (AppNotification?, String?) {
+        guard let update, update.enabled, update.available, update.error == nil,
+              let latest = update.latest, isNewerVersion(latest, than: lastNotified) else { return (nil, nil) }
+        let note = AppNotification(
+            kind: .updateAvailable, id: "update:\(latest)",
+            title: String(localized: "hostler \(latest) is available", table: "About"),
+            body: String(localized: "You have \(update.current). Open About hostler for the update commands.",
+                         table: "About"),
+            target: .about)
+        return (settings.allows(.updateAvailable) ? note : nil, latest)
+    }
+
     static func requestsWaiting(_ count: Int) -> AppNotification {
         AppNotification(
             kind: .request, id: "requests-waiting",
@@ -387,4 +470,51 @@ public enum NotificationRules {
             body: String(localized: "Open hostler to answer."),
             target: .popover)
     }
+}
+
+/// A notifier whose initial permission read and submission can both finish asynchronously.
+@MainActor
+public protocol UpdateNotifying: Notifying {
+    /// Until the first read finishes, keep only the latest evaluation.
+    func whenPermissionKnown(_ evaluate: @escaping @MainActor () -> Void)
+    /// Consume on submission or opt-out. A failed submission stays eligible.
+    func postUpdate(_ notice: AppNotification, consumed: @escaping @MainActor (Bool) -> Void)
+}
+
+/// The highest version submitted or intentionally skipped, per home (P7d R4).
+@MainActor
+public protocol UpdateNoticeRemembering: AnyObject {
+    func notifiedVersion(home: String) -> String?
+    func remember(_ version: String, home: String)
+}
+
+/// In `UserDefaults` under `hostler.update.notified.<home>` (the app's).
+@MainActor
+public final class DefaultsUpdateNotices: UpdateNoticeRemembering {
+    private let defaults: UserDefaults
+
+    public init(_ defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+    }
+
+    public static func key(home: String) -> String { "hostler.update.notified.\(home)" }
+
+    public func notifiedVersion(home: String) -> String? {
+        defaults.string(forKey: Self.key(home: home))
+    }
+
+    public func remember(_ version: String, home: String) {
+        defaults.set(version, forKey: Self.key(home: home))
+    }
+}
+
+/// For the store's tests and until the app gives it `DefaultsUpdateNotices`.
+@MainActor
+public final class MemoryUpdateNotices: UpdateNoticeRemembering {
+    public private(set) var versions: [String: String] = [:]
+
+    public init() {}
+
+    public func notifiedVersion(home: String) -> String? { versions[home] }
+    public func remember(_ version: String, home: String) { versions[home] = version }
 }

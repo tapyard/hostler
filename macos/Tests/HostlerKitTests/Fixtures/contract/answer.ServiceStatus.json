@@ -1,11 +1,20 @@
 {
   "boot_id": "boot-1",
-  "contract_version": 6,
+  "contract_version": 8,
   "exe": "/Users/someone/.cargo/bin/hostler",
   "instance": "1b4e28ba-2fa1-41d2-883f-0016d3cca427",
   "pid": 4242,
   "running_heavy": 1,
   "secrets_unlocked": true,
   "service_version": "0.0.4",
+  "update": {
+    "available": true,
+    "checked_at_ms": 1700000000000,
+    "current": "0.0.8",
+    "enabled": true,
+    "error": null,
+    "latest": "0.0.9",
+    "revision": 3
+  },
   "waiting_heavy": 0
 }

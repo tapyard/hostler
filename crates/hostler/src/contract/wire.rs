@@ -18,12 +18,14 @@ use super::claims::{
 };
 use super::devices::{DevicesSnapshot, InstallEvent, ToolPathsSet};
 use super::heavy::{HeavyAcquire, HeavyRelease, HeavyStarted, HistoryQuery, QueueSnapshot};
-use super::machines::{MachinesSnapshot, PowerRequest};
+use super::machines::{MachinesSnapshot, MainDiskRequest, PowerRequest, ThresholdsRequest};
 use super::projects::ProjectsSnapshot;
 use super::secrets::{
-    DeclaredSecret, Decline, Materialize, ProjectRef, Prove, SecretImport, SecretRequest,
+    DeclaredSecret, Decline, ExportRequest, ImportArchiveRequest, ImportPreviewRequest,
+    Materialize, ProjectRef, Prove, RecreateRequest, SecretImport, SecretRequest,
     SecretRequestInfo, SecretSet, SecretsStatus, Share, Unlock,
 };
+use super::updates::{UpdateCheckRequest, UpdateStatus};
 use crate::contract::process::ProcessIdentity;
 
 /// Lifecycle methods are frozen forever; the rest require a matching `hello` first.
@@ -291,6 +293,22 @@ pub enum Request {
     /// Sends a power action; answers `PowerOutcome` once it was sent.
     #[serde(rename = "machines.power")]
     MachinesPower(PowerRequest),
+    /// Changes a machine's or one disk's alert thresholds in `machines.toml`; answers
+    /// `MachinesSnapshot` after the file was re-read (alerts follow at once).
+    #[serde(rename = "machines.thresholds")]
+    MachinesThresholds(ThresholdsRequest),
+    #[serde(rename = "machines.main_disk")]
+    MachinesMainDisk(MainDiskRequest),
+    #[serde(rename = "secrets.recreate")]
+    SecretsRecreate(RecreateRequest),
+    #[serde(rename = "secrets.export")]
+    SecretsExport(ExportRequest),
+    #[serde(rename = "secrets.import_preview")]
+    SecretsImportPreview(ImportPreviewRequest),
+    #[serde(rename = "secrets.import_archive")]
+    SecretsImportArchive(ImportArchiveRequest),
+    #[serde(rename = "service.update_check")]
+    ServiceUpdateCheck(UpdateCheckRequest),
 }
 
 /// `requests.snapshot`'s answer: every pending secret and account request (spec §6.2).
@@ -315,6 +333,10 @@ pub fn sensitive_request(method: &str) -> bool {
             | "account.materialize"
             | "secrets.prove"
             | "account.answer"
+            | "secrets.recreate"
+            | "secrets.export"
+            | "secrets.import_preview"
+            | "secrets.import_archive"
     )
 }
 
@@ -380,6 +402,8 @@ pub enum Event {
     // ---- P7 ----
     #[serde(rename = "machines.changed")]
     MachinesChanged(Box<MachinesSnapshot>),
+    #[serde(rename = "service.update_changed")]
+    ServiceUpdateChanged(UpdateStatus),
     /// Something could not be delivered to this connection (spec §6.2): its backlog was
     /// cleared; the client reads every snapshot again. Events after it follow as usual.
     #[serde(rename = "resync")]
@@ -412,12 +436,13 @@ impl Event {
             Event::ProjectsChanged(_) => "projects.changed",
             Event::AccountRequestChanged(_) => "accounts.request_changed",
             Event::MachinesChanged(_) => "machines.changed",
+            Event::ServiceUpdateChanged(_) => "service.update_changed",
             Event::Resync { .. } => "resync",
         }
     }
 
     /// A snapshot event's `as_of_seq` (its own `seq` once published, spec §6.2); `None` for
-    /// request, record and resync events.
+    /// update, request, record and resync events.
     pub fn as_of_seq(&self) -> Option<u64> {
         match self {
             Event::QueueChanged(s) => Some(s.as_of_seq),
@@ -430,6 +455,7 @@ impl Event {
             | Event::ClaimsSeized(_)
             | Event::DevicesInstalled(_)
             | Event::AccountRequestChanged(_)
+            | Event::ServiceUpdateChanged(_)
             | Event::Resync { .. } => None,
         }
     }
@@ -861,6 +887,7 @@ pub(crate) mod tests {
             boot_id: None,
             instance: None,
             exe: None,
+            update: None,
         };
         assert_eq!(
             serde_json::to_value(status).unwrap()["contract_version"],
@@ -1002,6 +1029,7 @@ pub(crate) mod tests {
                 key_file: None,
                 pending_requests: 1,
                 preserved_files: vec!["hostler.kdbx.prev-1".into()],
+                replaced_files: vec![],
                 as_of_seq: 4,
             }),
         ];
@@ -1038,7 +1066,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn sensitive_requests_are_exactly_eight() {
+    fn sensitive_requests_are_exactly_twelve() {
         let sensitive: Vec<String> = all_requests()
             .iter()
             .map(|r| {
@@ -1060,6 +1088,10 @@ pub(crate) mod tests {
                 "account.materialize",
                 "secrets.prove",
                 "account.answer",
+                "secrets.recreate",
+                "secrets.export",
+                "secrets.import_preview",
+                "secrets.import_archive",
             ]
         );
         assert!(!sensitive_request("secret.setx"));
@@ -1162,6 +1194,58 @@ pub(crate) mod tests {
                 force: false,
                 background: true,
             }),
+            Request::MachinesThresholds(crate::contract::machines::fixtures::thresholds_request()),
+            Request::MachinesMainDisk(MainDiskRequest {
+                machine: "vps1".into(),
+                mount: Some("/".into()),
+            }),
+            Request::SecretsRecreate(RecreateRequest {
+                password: SecretValue::new("master-pass".into()),
+                key_file: None,
+                confirm: "recreate".into(),
+            }),
+            Request::SecretsExport(ExportRequest {
+                path: "/state/share.zip".into(),
+                overwrite: false,
+                password: SecretValue::new("archive-pass".into()),
+                key_file: ExportKeyFile::Separate,
+                must_change_password: true,
+                projects: vec![ExportProject {
+                    project_id: "p1".into(),
+                    secrets: vec!["API_KEY".into()],
+                    accounts: vec!["qa-user".into()],
+                }],
+            }),
+            Request::SecretsImportPreview(ImportPreviewRequest {
+                path: "/state/share.zip".into(),
+                password: SecretValue::new("archive-pass".into()),
+                key_file: Some("/state/share.keyx".into()),
+            }),
+            Request::SecretsImportArchive(ImportArchiveRequest {
+                path: "/state/share.zip".into(),
+                password: SecretValue::new("archive-pass".into()),
+                key_file: Some("/state/share.keyx".into()),
+                new_vault: Some(NewVault {
+                    password: SecretValue::new("master-pass".into()),
+                    key_file: None,
+                }),
+                projects: vec![ImportProject {
+                    from: "app".into(),
+                    to_project_id: "p1".into(),
+                    secrets: vec![ImportItem {
+                        name: "API_KEY".into(),
+                        overwrite: false,
+                    }],
+                    accounts: vec![ImportItem {
+                        name: "qa-user".into(),
+                        overwrite: true,
+                    }],
+                }],
+            }),
+            Request::ServiceUpdateCheck(UpdateCheckRequest {
+                enabled: Some(true),
+                now: true,
+            }),
         ]
     }
 
@@ -1183,6 +1267,13 @@ pub(crate) mod tests {
             "machines.snapshot",
             "machines.refresh",
             "machines.power",
+            "machines.thresholds",
+            "machines.main_disk",
+            "secrets.recreate",
+            "secrets.export",
+            "secrets.import_preview",
+            "secrets.import_archive",
+            "service.update_check",
         ];
         let requests = p5_requests();
         assert_eq!(requests.len(), methods.len());
@@ -1237,6 +1328,7 @@ pub(crate) mod tests {
                 key_file: None,
                 pending_requests: 0,
                 preserved_files: Vec::new(),
+                replaced_files: vec![],
                 as_of_seq: 3,
             }),
             Event::ClaimsChanged(claims::fixtures::snapshot()),
@@ -1245,6 +1337,7 @@ pub(crate) mod tests {
             Event::DevicesInstalled(Box::new(devices::fixtures::install_event())),
             Event::ProjectsChanged(Box::new(projects::fixtures::snapshot())),
             Event::MachinesChanged(Box::new(crate::contract::machines::fixtures::snapshot())),
+            Event::ServiceUpdateChanged(crate::contract::updates::sample()),
             Event::AccountRequestChanged(AccountRequestInfo {
                 id: "6f1e6a9b".into(),
                 project_id: "p1".into(),
@@ -1275,6 +1368,7 @@ pub(crate) mod tests {
             "devices.installed",
             "projects.changed",
             "machines.changed",
+            "service.update_changed",
             "accounts.request_changed",
             "resync",
         ];
@@ -1301,7 +1395,7 @@ pub(crate) mod tests {
     }
 
     /// `as_of_seq()` reads a snapshot event's point (on the wire, `data.as_of_seq`) and is
-    /// `None` exactly for request, record and resync events.
+    /// `None` exactly for update, request, record and resync events.
     #[test]
     fn as_of_seq_only_on_snapshots() {
         for event in all_events() {
@@ -1747,6 +1841,7 @@ pub(crate) mod tests {
                 key_file: None,
                 pending_requests: 0,
                 preserved_files: Vec::new(),
+                replaced_files: vec![],
                 as_of_seq: 0,
             }),
             seq: 12,

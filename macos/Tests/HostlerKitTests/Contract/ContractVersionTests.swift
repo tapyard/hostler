@@ -3,8 +3,8 @@ import Testing
 import HostlerKit
 
 @Suite struct ContractVersionTests {
-    @Test func theContractIsVersion5() {
-        #expect(Contract.version == 6)
+    @Test func theContractIsVersion8() {
+        #expect(Contract.version == 8)
     }
 
     @Test func framesAreAtMost8MiB() {

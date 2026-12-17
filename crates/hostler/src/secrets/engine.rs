@@ -2,7 +2,7 @@
 //! and run materialization over the vault (KDBX) and the store (SQLite).
 //!
 //! Locks: the publish mutex, then the vault mutex, then the store mutex, never the other way, and
-//! the store guard is never held while the vault works. Lock state and the kept prev files are cached outside the
+//! the store guard is never held while the vault works. Lock state and the kept files are cached outside the
 //! vault mutex, so `secrets.status` and `secret.requests` answer while a save holds the vault.
 //! Methods that need an unlocked vault check the cached flag first and answer `SecretsLocked`
 //! at once. A poisoned vault mutex counts as locked, a poisoned store mutex as `Internal`.
@@ -11,6 +11,7 @@ mod account_requests;
 mod accounts;
 #[cfg(test)]
 mod gate_tests;
+mod transfer;
 pub(crate) use accounts::MAX_ACCOUNT_FIELDS;
 
 use std::collections::BTreeSet;
@@ -70,7 +71,7 @@ pub enum Reply {
     Sensitive(Zeroizing<String>),
 }
 
-/// `dispatch`'s answer (R2-3): the reply, and the grant a successful prove or unlock hands the
+/// `dispatch`'s answer (R2-3): the reply, and any grant the method hands the
 /// server for its connection (internal, never on the wire).
 pub struct SecretsAnswer {
     pub reply: Reply,
@@ -144,6 +145,8 @@ pub struct SecretsEngine {
     unlocked: AtomicBool,
     /// `vault.preserved_files()`, refreshed after every vault call.
     preserved: Mutex<Vec<String>>,
+    replaced: Mutex<Vec<String>>,
+    archive_slot: Mutex<()>,
     closing: AtomicBool,
     /// Admission of secrets jobs against an automatic shutdown (plan P4 R1-1): `closing` is
     /// checked and set under it, and it counts the admitted jobs that may unlock the vault.
@@ -328,6 +331,7 @@ impl SecretsEngine {
     ) -> SecretsEngine {
         let unlocked = vault.state() == LockState::Unlocked;
         let preserved = vault.preserved_files();
+        let replaced = vault.replaced_files();
         let generation = vault.generation();
         let limiter = PasswordLimiter::new(
             Box::new(EngineWall(clock.clone())),
@@ -342,6 +346,8 @@ impl SecretsEngine {
             store: Mutex::new(store),
             unlocked: AtomicBool::new(unlocked),
             preserved: Mutex::new(preserved),
+            replaced: Mutex::new(replaced),
+            archive_slot: Mutex::new(()),
             closing: AtomicBool::new(false),
             gate: Mutex::new(Gate::default()),
             last_prune_ms: AtomicI64::new(i64::MIN),
@@ -364,6 +370,10 @@ impl SecretsEngine {
             req,
             Request::SecretsStatus
                 | Request::SecretsUnlock(_)
+                | Request::SecretsRecreate(_)
+                | Request::SecretsExport(_)
+                | Request::SecretsImportPreview(_)
+                | Request::SecretsImportArchive(_)
                 | Request::SecretsLock
                 | Request::ProjectResolve(_)
                 | Request::ProjectList
@@ -402,10 +412,9 @@ impl SecretsEngine {
         self.dispatch_as(req, &Caller::default())
     }
 
-    /// Blocking: the KDF runs here, so callers use the blocking pool. Only a successful unlock
-    /// or prove answers with a grant. A gated method (spec §8.5) without a live grant is refused
-    /// before any other work; its admission is checked again under the vault mutex, in the
-    /// section that does its work.
+    /// Blocking: the KDF runs here, so callers use the blocking pool. A statically gated
+    /// method (spec §8.5) without a live grant is refused before any other work. Admission
+    /// is checked again under the vault mutex in the section that does its work.
     pub fn dispatch_as(
         &self,
         req: Request,
@@ -434,6 +443,20 @@ impl SecretsEngine {
                     grant: Some(grant),
                 })
             }
+            Request::SecretsRecreate(req) => {
+                let (outcome, grant) = self.recreate(req, caller)?;
+                Ok(SecretsAnswer {
+                    reply: value_of(Ok(outcome))?,
+                    grant: Some(grant),
+                })
+            }
+            Request::SecretsImportArchive(req) => {
+                let (outcome, grant) = self.import_archive(req, caller)?;
+                Ok(SecretsAnswer {
+                    reply: value_of(Ok(outcome))?,
+                    grant,
+                })
+            }
             req => self.reply_to(req, caller).map(SecretsAnswer::from),
         }
     }
@@ -446,7 +469,12 @@ impl SecretsEngine {
     fn reply_to(&self, req: Request, caller: &Caller) -> Result<Reply, HostlerError> {
         match req {
             Request::SecretsStatus => value_of(self.status_answer()),
-            Request::SecretsUnlock(_) | Request::SecretsProve(_) => {
+            Request::SecretsExport(req) => value_of(self.export(req, caller)),
+            Request::SecretsImportPreview(req) => value_of(self.import_preview(req)),
+            Request::SecretsUnlock(_)
+            | Request::SecretsProve(_)
+            | Request::SecretsRecreate(_)
+            | Request::SecretsImportArchive(_) => {
                 unreachable!("answered by dispatch_as")
             }
             Request::SecretsLock => value_of(self.lock()),
@@ -575,7 +603,10 @@ impl SecretsEngine {
         if self.closing.load(Ordering::SeqCst) {
             return Err(errors::service_stopping());
         }
-        let vault_job = matches!(req, Request::SecretsUnlock(_) | Request::SecretsLock);
+        let vault_job = matches!(
+            req,
+            Request::SecretsUnlock(_) | Request::SecretsLock | Request::SecretsRecreate(_)
+        ) || matches!(req, Request::SecretsImportArchive(r) if r.new_vault.is_some());
         if vault_job {
             gate.vault_jobs += 1;
         }
@@ -685,12 +716,21 @@ impl SecretsEngine {
         &self,
         f: impl FnOnce(&mut Vault) -> Result<T, VaultError>,
     ) -> Result<T, VaultError> {
+        self.vault_section(false, f)
+    }
+
+    fn vault_section<T>(
+        &self,
+        installing: bool,
+        f: impl FnOnce(&mut Vault) -> Result<T, VaultError>,
+    ) -> Result<T, VaultError> {
         let Ok(mut vault) = self.vault.lock() else {
-            self.set_unlocked(false);
+            self.set_unlocked(false, false);
             return Err(VaultError::Locked);
         };
         #[cfg(test)]
         self.vault_calls.fetch_add(1, Ordering::SeqCst);
+        let before = vault.generation();
         let result = f(&mut vault);
         self.generation.store(vault.generation(), Ordering::SeqCst);
         let unlocked = vault.state() == LockState::Unlocked;
@@ -699,7 +739,13 @@ impl SecretsEngine {
         if let Ok(mut cached) = self.preserved.lock() {
             *cached = preserved;
         }
-        self.set_unlocked(unlocked);
+        if installing && let Ok(mut cached) = self.replaced.lock() {
+            *cached = vault.replaced_files();
+        }
+        self.set_unlocked(
+            unlocked,
+            installing && unlocked && vault.generation() != before,
+        );
         drop(vault);
         result
     }
@@ -707,9 +753,9 @@ impl SecretsEngine {
     /// The swap and its `secrets.lock_changed` happen under `lock_events` and the store guard,
     /// which a status answer takes too: the status is captured there, then committed (R-1,
     /// spec §6.2). Lock order: `lock_events`, the store guard; the bus is a leaf.
-    fn set_unlocked(&self, unlocked: bool) {
+    fn set_unlocked(&self, unlocked: bool, force: bool) {
         let _events = self.lock_events();
-        if self.unlocked.swap(unlocked, Ordering::SeqCst) != unlocked
+        if (self.unlocked.swap(unlocked, Ordering::SeqCst) != unlocked || force)
             && let Ok(store) = self.store()
             && let Ok(status) = self.status_in(&store)
         {
@@ -778,17 +824,19 @@ impl SecretsEngine {
             LockState::Missing
         };
         let dir = self.kdbx.parent().unwrap_or(Path::new("."));
-        let preserved_files = self
-            .preserved
-            .lock()
-            .map(|names| names.iter().map(|n| display_path(&dir.join(n))).collect())
-            .unwrap_or_default();
+        let paths = |files: &Mutex<Vec<String>>| {
+            files
+                .lock()
+                .map(|names| names.iter().map(|n| display_path(&dir.join(n))).collect())
+                .unwrap_or_default()
+        };
         Ok(SecretsStatus {
             state,
             database: display_path(&self.kdbx),
             key_file: store.setting(KEY_FILE_SETTING).map_err(store_error)?,
             pending_requests: store.pending_requests().map_err(store_error)?.len() as u32,
-            preserved_files,
+            preserved_files: paths(&self.preserved),
+            replaced_files: paths(&self.replaced),
             // `status_answer` and the event fill it.
             as_of_seq: 0,
         })
@@ -1361,11 +1409,19 @@ impl SecretsEngine {
             }
             Ok(())
         })?;
+        self.answer_stored(project, entries.iter().map(|(name, _)| name.as_str()))
+    }
+
+    fn answer_stored<'a>(
+        &self,
+        project: &ProjectInfo,
+        names: impl Iterator<Item = &'a str> + Clone,
+    ) -> Result<Vec<String>, HostlerError> {
         let store = self.store()?;
         let now = self.now();
         let mut answered = Vec::new();
         let mut changed = Vec::new();
-        for (name, _) in entries {
+        for name in names.clone() {
             for id in store
                 .answer_pending(&project.id, name, RequestState::Stored, now)
                 .map_err(store_error)?
@@ -1381,7 +1437,7 @@ impl SecretsEngine {
         }
         drop(store);
         // Projects that have these names shared from this one wait for them too (T6-7).
-        for (name, _) in entries {
+        for name in names {
             for target in self.share_targets(&project.id, name)? {
                 match self.answer_if_set(&target, name) {
                     Ok(infos) => answered.extend(infos.into_iter().map(|i| i.id)),
@@ -2810,6 +2866,335 @@ mod tests {
             assert_eq!(e.code, ErrorCode::ServiceUnavailable);
             assert_eq!(e.details["reason"], "stopping");
         }
+    }
+
+    #[test]
+    fn recreate_publishes_before_the_grant_and_forgets_the_old_key() {
+        use crate::contract::secrets::RecreateRequest;
+        let mut w = world();
+        let mut r = RecreateRequest {
+            confirm: "recreate".into(),
+            key_file: None,
+            password: SecretValue::new("new-master-marker".into()),
+        };
+        let req = Request::SecretsRecreate(r.clone());
+        let job = w.engine.admit(&req).unwrap();
+        assert!(!w.engine.close_if_locked());
+        drop(job);
+        assert_eq!(w.call(req).unwrap_err().code, ErrorCode::BadRequest);
+        w.unlock_new();
+        let old = w.engine.generation.load(Ordering::SeqCst);
+        let before = std::fs::read(&w.engine.kdbx).unwrap();
+        r.confirm = "RECREATE".into();
+        assert_eq!(
+            w.call(Request::SecretsRecreate(r.clone()))
+                .unwrap_err()
+                .code,
+            ErrorCode::BadRequest
+        );
+        assert!(std::fs::read(&w.engine.kdbx).unwrap() == before);
+        let path = w.dir.path().join("key");
+        std::fs::write(&path, [7; 32]).unwrap();
+        r.confirm = "recreate".into();
+        r.key_file = Some(display_path(&path));
+        w.drain_events();
+        let (out, grant) = w.engine.recreate(r.clone(), &Caller::default()).unwrap();
+        assert_eq!(out.status.key_file, r.key_file);
+        assert_eq!(out.status.replaced_files.len(), 1);
+        let kept = Path::new(&out.status.replaced_files[0]);
+        assert!(
+            kept.is_absolute()
+                && kept
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("hostler.kdbx.replaced-")
+        );
+        assert!(std::fs::read(kept).unwrap() == before);
+        assert_eq!(
+            w.drain_events(),
+            vec![Event::SecretsLockChanged(out.status.clone())]
+        );
+        assert_eq!(grant.generation_at_grant, old + 2);
+        assert!(w.engine.admit_grant(Some(&grant)).is_ok());
+        r.key_file = None;
+        let out: UnlockOutcome = w.call_as(Request::SecretsRecreate(r)).unwrap();
+        assert_eq!(out.status.key_file, None);
+        assert_eq!(out.status.replaced_files.len(), 2);
+        assert!(w.engine.admit_grant(Some(&grant)).is_err());
+    }
+
+    #[test]
+    fn export_checks_own_values_and_places_both_private_files() {
+        use crate::contract::secrets::{ExportKeyFile, ExportProject, ExportRequest};
+        let w = world();
+        w.unlock_new();
+        let p = w.approved_repo("alpha");
+        let q = w.approved_repo("beta");
+        w.set(&p, "KEY", "export-value-marker").unwrap();
+        w.call(Request::SecretShare(Share {
+            from: p.clone(),
+            name: "KEY".into(),
+            to_project_id: w.project(&q).id,
+        }))
+        .unwrap();
+        let path = w.dir.path().join("share.zip");
+        let key = path.with_extension("keyx");
+        let mut req = ExportRequest {
+            path: display_path(&path),
+            password: SecretValue::new("export-password-marker".into()),
+            overwrite: false,
+            key_file: ExportKeyFile::Separate,
+            must_change_password: true,
+            projects: vec![],
+        };
+        let caller = Caller {
+            grant: Some(GrantMeta {
+                expires_at_ms: i64::MAX,
+                generation_at_grant: w.engine.generation.load(Ordering::SeqCst),
+            }),
+            peer_pid: None,
+        };
+        let export = |r: &ExportRequest| w.engine.export(r.clone(), &caller);
+        let empty = ExportProject {
+            project_id: w.project(&q).id,
+            secrets: vec![],
+            accounts: vec![],
+        };
+        req.projects.push(empty.clone());
+        assert!(
+            export(&req)
+                .unwrap_err()
+                .message
+                .contains("nothing is selected")
+        );
+        req.projects.clear();
+        req.projects.push(ExportProject {
+            project_id: w.project(&w.repo("unapproved")).id,
+            secrets: vec!["KEY".into()],
+            accounts: vec![],
+        });
+        assert_eq!(
+            export(&req).unwrap_err().code,
+            ErrorCode::ProjectNotApproved
+        );
+        req.projects[0].project_id = w.project(&q).id;
+        assert_eq!(export(&req).unwrap_err().code, ErrorCode::BadRequest);
+        req.projects[0].project_id = w.project(&p).id;
+        req.projects[0].secrets[0] = "MISSING".into();
+        assert_eq!(export(&req).unwrap_err().code, ErrorCode::BadRequest);
+        req.projects[0].secrets[0] = "KEY".into();
+        assert_eq!(
+            w.call(Request::SecretsExport(req.clone()))
+                .unwrap_err()
+                .code,
+            ErrorCode::ProofRequired
+        );
+        std::fs::write(&key, b"occupied").unwrap();
+        assert!(export(&req).unwrap_err().message.contains("exists"));
+        assert!(!path.exists());
+        std::fs::remove_file(&key).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        req.overwrite = true;
+        assert!(export(&req).is_err());
+        assert!(!key.exists());
+        std::fs::write(&key, b"previous").unwrap();
+        assert!(export(&req).is_err());
+        assert!(std::fs::read(&key).unwrap() == b"previous");
+        std::fs::remove_file(&key).unwrap();
+        std::fs::remove_dir(&path).unwrap();
+        let leftovers = std::fs::read_dir(w.dir.path())
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().contains(".tmp-"))
+            .count();
+        assert_eq!(leftovers, 0);
+        req.overwrite = false;
+        req.projects.push(empty);
+        let result = export(&req).unwrap();
+        assert_eq!(result.key_file_path, Some(display_path(&key)));
+        assert_eq!((result.projects, result.secrets), (1, 1));
+        req.overwrite = true;
+        req.path = display_path(&w.engine.kdbx);
+        assert!(export(&req).is_err());
+        #[cfg(unix)]
+        for file in [path, key] {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(file).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+    }
+
+    #[test]
+    fn archive_import_admission_creation_conflicts_and_requests() {
+        use crate::contract::accounts::AccountSet;
+        use crate::contract::secrets::{
+            ExportKeyFile, ImportArchiveRequest, ImportItem, ImportPreviewRequest, ImportProject,
+            NewVault, SkipReason,
+        };
+        use crate::secrets::transfer;
+        let mut w = world();
+        let target = w.approved_repo("recipient");
+        let target_id = w.project(&target).id;
+        let mut db = Database::new();
+        let group = transfer::project_group(&mut db, "source");
+        let value = SecretValue::new("transfer-value-marker".into());
+        layout::put(&mut db, group, "API_KEY", &value);
+        layout::put(&mut db, group, "SHORT", &SecretValue::new("abc".into()));
+        layout::put_account_field(&mut db, group, "qa", "token", &value);
+        let password = SecretValue::new("transfer-password-marker".into());
+        let file = w.dir.path().join("in.zip");
+        let save = |change| {
+            std::fs::write(
+                &file,
+                &*transfer::build_archive(
+                    db.clone(),
+                    &password,
+                    ExportKeyFile::None,
+                    change,
+                    KdfChoice::Fast,
+                )
+                .unwrap()
+                .zip,
+            )
+            .unwrap()
+        };
+        save(true);
+        let item = |name: &str| ImportItem {
+            name: name.into(),
+            overwrite: false,
+        };
+        let mut r = ImportArchiveRequest {
+            path: display_path(&file),
+            key_file: None,
+            password: password.clone(),
+            new_vault: Some(NewVault {
+                password: password.clone(),
+                key_file: None,
+            }),
+            projects: vec![ImportProject {
+                from: "source".into(),
+                to_project_id: target_id,
+                secrets: vec![item("API_KEY"), item("bad"), item("NO"), item("SHORT")],
+                accounts: vec![item("qa")],
+            }],
+        };
+        let request = Request::SecretsImportArchive(r.clone());
+        let job = w.engine.admit(&request).unwrap();
+        assert!(!w.engine.close_if_locked());
+        drop(job);
+        // A panic while the slot was held leaves it usable.
+        std::thread::scope(|scope| {
+            let held = scope.spawn(|| {
+                let _slot = w.engine.archive_slot.lock().unwrap();
+                panic!("poison the archive slot");
+            });
+            assert!(held.join().is_err());
+        });
+        assert!(w.engine.archive_slot.is_poisoned());
+        assert!(
+            !w.call(Request::SecretsImportPreview(ImportPreviewRequest {
+                path: display_path(&w.dir.path().join("absent.zip")),
+                password: password.clone(),
+                key_file: None
+            }))
+            .unwrap_err()
+            .message
+            .contains("another archive")
+        );
+        w.engine.archive_slot.clear_poison();
+        let slot = w.engine.archive_slot.lock().unwrap();
+        assert!(
+            w.call(request.clone())
+                .unwrap_err()
+                .message
+                .contains("another archive")
+        );
+        assert!(
+            w.call(Request::SecretsImportPreview(ImportPreviewRequest {
+                path: r.path.clone(),
+                password: password.clone(),
+                key_file: None
+            }))
+            .unwrap_err()
+            .message
+            .contains("another archive")
+        );
+        drop(slot);
+        assert!(
+            w.call(request.clone())
+                .unwrap_err()
+                .message
+                .contains("must differ")
+        );
+        assert!(!w.engine.kdbx.exists());
+        save(false);
+        w.drain_events();
+        let calls = w.engine.vault_calls.load(Ordering::SeqCst);
+        let (out, grant) = w
+            .engine
+            .import_archive(r.clone(), &Caller::default())
+            .unwrap();
+        assert_eq!(w.engine.vault_calls.load(Ordering::SeqCst), calls + 1);
+        assert!(out.created_vault && out.grant.is_some() && grant.is_some());
+        assert_eq!(out.stored.len(), 2);
+        assert_eq!(
+            out.skipped.iter().map(|s| s.why).collect::<Vec<_>>(),
+            [
+                SkipReason::InvalidName,
+                SkipReason::NotInArchive,
+                SkipReason::InvalidValue
+            ]
+        );
+        let seq = out.status.unwrap().as_of_seq;
+        assert!(
+            w.drain_events()
+                .iter()
+                .any(|e| matches!(e,Event::SecretsLockChanged(s) if s.as_of_seq<=seq))
+        );
+        assert_eq!(w.call(request).unwrap_err().code, ErrorCode::BadRequest);
+        r.new_vault = None;
+        assert_eq!(
+            w.call(Request::SecretsImportArchive(r.clone()))
+                .unwrap_err()
+                .code,
+            ErrorCode::ProofRequired
+        );
+        let caller = Caller {
+            grant,
+            peer_pid: None,
+        };
+        let other = w.approved_repo("second");
+        let pending = w.request(&other, "API_KEY", 42);
+        let mut mapped = r.clone();
+        mapped.projects[0].to_project_id = w.project(&other).id;
+        let (out, _) = w.engine.import_archive(mapped, &caller).unwrap();
+        assert_eq!(out.answered_requests, [pending.id]);
+        w.set(&target, "API_KEY", "old-value-marker").unwrap();
+        w.call(Request::AccountSet(AccountSet {
+            project: target.clone(),
+            name: "qa".into(),
+            field: "extra".into(),
+            value: value.clone(),
+        }))
+        .unwrap();
+        let (out, _) = w.engine.import_archive(r.clone(), &caller).unwrap();
+        assert_eq!(
+            out.skipped
+                .iter()
+                .filter(|s| s.why == SkipReason::Exists)
+                .count(),
+            2
+        );
+        r.projects[0].secrets[0].overwrite = true;
+        r.projects[0].accounts[0].overwrite = true;
+        let (out, grant) = w.engine.import_archive(r, &caller).unwrap();
+        assert_eq!(out.overwritten.len(), 2);
+        assert!(grant.is_none() && out.status.is_none());
+        assert!(w.materialize(&target, &["API_KEY"]).unwrap()[0].value == value);
+        assert_eq!(w.engine.account_list(&target).unwrap()[0].fields, ["token"]);
     }
 
     #[test]

@@ -26,7 +26,11 @@ private func assertSendable<T: Sendable>(_: T.Type) {}
     assertSendable(AdbState.self)
     assertSendable(AgentDeviceSession.self)
     assertSendable(AlertKind.self)
+    assertSendable(AlertLimit.self)
     assertSendable(AppState.self)
+    assertSendable(ArchiveAccount.self)
+    assertSendable(ArchiveKeyFile.self)
+    assertSendable(ArchiveProject.self)
     assertSendable(Blocker.self)
     assertSendable(Check.self)
     assertSendable(CheckStatus.self)
@@ -49,6 +53,8 @@ private func assertSendable<T: Sendable>(_: T.Type) {}
     assertSendable(DeviceKind.self)
     assertSendable(DeviceRemoved.self)
     assertSendable(DevicesSnapshot.self)
+    assertSendable(DiskAlert.self)
+    assertSendable(DiskThresholds.self)
     assertSendable(DiskUsage.self)
     assertSendable(DoctorReport.self)
     assertSendable(EndReason.self)
@@ -56,6 +62,10 @@ private func assertSendable<T: Sendable>(_: T.Type) {}
     assertSendable(Envelope<JSONValue>.self)
     assertSendable(ErrorCode.self)
     assertSendable(Event.self)
+    assertSendable(ExportKeyFile.self)
+    assertSendable(ExportOutcome.self)
+    assertSendable(ExportProject.self)
+    assertSendable(ExportRequest.self)
     assertSendable(Fix.self)
     assertSendable(FixOutcome.self)
     assertSendable(FixResult.self)
@@ -75,8 +85,16 @@ private func assertSendable<T: Sendable>(_: T.Type) {}
     assertSendable(HostlerClient.self)
     assertSendable(HostlerError.self)
     assertSendable(HostlerMethod.self)
+    assertSendable(ImportArchiveOutcome.self)
+    assertSendable(ImportArchiveRequest.self)
     assertSendable(ImportEntry.self)
+    assertSendable(ImportItem.self)
+    assertSendable(ImportKind.self)
     assertSendable(ImportOutcome.self)
+    assertSendable(ImportPreview.self)
+    assertSendable(ImportPreviewRequest.self)
+    assertSendable(ImportProject.self)
+    assertSendable(ImportedItem.self)
     assertSendable(InstallChange.self)
     assertSendable(InstallEvent.self)
     assertSendable(InstallSource.self)
@@ -88,12 +106,15 @@ private func assertSendable<T: Sendable>(_: T.Type) {}
     assertSendable(MachineOs.self)
     assertSendable(MachineSample.self)
     assertSendable(MachineState.self)
+    assertSendable(MachineThresholds.self)
     assertSendable(MachineView.self)
     assertSendable(MachinesSnapshot.self)
+    assertSendable(MainDiskRequest.self)
     assertSendable(Materialize.self)
     assertSendable(MaterializedAccount.self)
     assertSendable(MaterializedSecret.self)
     assertSendable(MethodSpec.self)
+    assertSendable(NewVault.self)
     assertSendable(Overview.self)
     assertSendable(PendingPower.self)
     assertSendable(Platform.self)
@@ -115,6 +136,7 @@ private func assertSendable<T: Sendable>(_: T.Type) {}
     assertSendable(QueueStopOutcome.self)
     assertSendable(ReadingBool.self)
     assertSendable(ReadingUInt8.self)
+    assertSendable(RecreateRequest.self)
     assertSendable(ReleaseOutcome.self)
     assertSendable(Removed.self)
     assertSendable(Request.self)
@@ -150,9 +172,12 @@ private func assertSendable<T: Sendable>(_: T.Type) {}
     assertSendable(Share.self)
     assertSendable(ShareOutcome.self)
     assertSendable(ShutdownAccepted.self)
+    assertSendable(SkipReason.self)
+    assertSendable(SkippedItem.self)
     assertSendable(StopEvidence.self)
     assertSendable(StopTarget.self)
     assertSendable(Telemetry.self)
+    assertSendable(ThresholdsRequest.self)
     assertSendable(ToolPathsSet.self)
     assertSendable(ToolStatus.self)
     assertSendable(Transport.self)
@@ -161,6 +186,8 @@ private func assertSendable<T: Sendable>(_: T.Type) {}
     assertSendable(Unlock.self)
     assertSendable(UnlockOutcome.self)
     assertSendable(Unshared.self)
+    assertSendable(UpdateCheckRequest.self)
+    assertSendable(UpdateStatus.self)
     assertSendable(WaitingRequest.self)
     assertSendable(Who.self)
     assertSendable(WorkspaceInfo.self)
@@ -183,7 +210,19 @@ private func cross(_ value: AccountSet) async {
     await Task.detached { _ = value }.value
 }
 
+private func cross(_ value: ExportRequest) async {
+    await Task.detached { _ = value }.value
+}
+
+private func cross(_ value: ImportArchiveRequest) async {
+    await Task.detached { _ = value }.value
+}
+
 private func cross(_ value: ImportEntry) async {
+    await Task.detached { _ = value }.value
+}
+
+private func cross(_ value: ImportPreviewRequest) async {
     await Task.detached { _ = value }.value
 }
 
@@ -199,7 +238,15 @@ private func cross(_ value: MaterializedSecret) async {
     await Task.detached { _ = value }.value
 }
 
+private func cross(_ value: NewVault) async {
+    await Task.detached { _ = value }.value
+}
+
 private func cross(_ value: Prove) async {
+    await Task.detached { _ = value }.value
+}
+
+private func cross(_ value: RecreateRequest) async {
     await Task.detached { _ = value }.value
 }
 

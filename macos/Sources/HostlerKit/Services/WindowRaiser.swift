@@ -2,13 +2,13 @@ import AppKit
 import Foundation
 
 // Ported from the reference app's `Services/WindowRaiser.swift`; the window kinds are hostler's
-// (the main window and Settings are the only user windows).
+// (the main window, About and Settings are the only user windows).
 
 /// What the eligibility rule sees of a window: a snapshot rather than an `NSWindow`, so the
 /// rule is a pure function unit-tested without AppKit and the raiser stays thin.
 public struct WindowSnapshot: Equatable, Sendable {
     public enum Kind: Equatable, Sendable, CaseIterable {
-        case main, settings
+        case main, about, settings
         case statusItem, popover, sheet, panelChooser, other
     }
 
@@ -24,13 +24,13 @@ public struct WindowSnapshot: Equatable, Sendable {
 }
 
 public enum WindowEligibility {
-    /// Eligible: the main window and Settings when visible or miniaturized. Everything else
+    /// Eligible: the main window, About and Settings when visible or miniaturized. Everything else
     /// (status item, popover, sheets, open/save panels, unknown) never; a closed (not visible,
     /// not miniaturized) retained window never.
     public static func isEligible(_ window: WindowSnapshot) -> Bool {
         guard window.isVisible || window.isMiniaturized else { return false }
         switch window.kind {
-        case .main, .settings:
+        case .main, .about, .settings:
             return true
         case .statusItem, .popover, .sheet, .panelChooser, .other:
             return false
@@ -50,6 +50,7 @@ public enum WindowIdentifier {
 public protocol WindowRaising: AnyObject {
     /// Whether any eligible window exists right now.
     var hasEligibleWindows: Bool { get }
+    var hasMainWindow: Bool { get }
     /// Activates the app, deminiaturizes eligible minimized windows and orders every eligible
     /// window front; makes one key. Creates nothing, closes nothing.
     func raiseAll()
@@ -63,6 +64,7 @@ public final class AppKitWindowRaiser: WindowRaising {
     public init() {}
 
     public var hasEligibleWindows: Bool { !eligibleWindows().isEmpty }
+    public var hasMainWindow: Bool { eligibleWindows().contains { Self.kind(of: $0) == .main } }
 
     public func raiseAll() {
         let windows = eligibleWindows()
@@ -104,6 +106,7 @@ public final class AppKitWindowRaiser: WindowRaising {
         if window is NSSavePanel { return .panelChooser }
         if let id = window.identifier?.rawValue {
             if id.hasPrefix(WindowID.main) { return .main }
+            if id.hasPrefix(WindowID.about) { return .about }
             if id == WindowIdentifier.settings { return .settings }
         }
         // Class names are AppKit's only signal for its own status-item and popover windows

@@ -3,10 +3,15 @@ import SwiftUI
 
 /// The unlock form, inline in the popover (spec §9.6; plan Task 9). The popover is key, so the
 /// `SecureField` takes typing. With no database it is the create form (the password twice).
+/// P7d: the Secrets and Accounts sections show it too, with their own controller (R2.1), and
+/// both offer "Save the password in the Keychain and unlock with Touch ID" and "Unlock with
+/// Touch ID" (R2.6).
 struct UnlockView: View {
     let unlock: UnlockController
     /// The database is missing: create it.
     let creates: Bool
+    /// In the main window: no Cancel (the form stays while the database is locked).
+    var inWindow = false
     /// Runs the key-file chooser (`AppModel.chooseKeyFile()`: it closes the popover first).
     let chooseKeyFile: () -> Void
 
@@ -28,7 +33,8 @@ struct UnlockView: View {
                     .font(.caption)
                     .accessibilityLabel(String(localized: "Forget the remembered key file"))
             }
-            ValueErrorLines(unlock.error)
+            touchIDRows
+            ValueErrorLines(unlock.error ?? unlock.touchID?.message)
             ProofWaitLine(limit: unlock.limit)
             HStack {
                 if unlock.isWorking {
@@ -36,16 +42,50 @@ struct UnlockView: View {
                         .accessibilityLabel(String(localized: "Checking the password"))
                 }
                 Spacer()
-                Button(String(localized: "Cancel")) {
-                    unlock.reset()
-                    unlock.isFormOpen = false
+                if !inWindow {
+                    Button(String(localized: "Cancel")) {
+                        unlock.reset()
+                        unlock.isFormOpen = false
+                    }
+                    .accessibilityLabel(String(localized: "Cancel unlocking"))
                 }
-                .accessibilityLabel(String(localized: "Cancel unlocking"))
+                if !creates, unlock.touchID?.isOffered == true {
+                    Button {
+                        Task { _ = await unlock.unlockWithTouchID() }
+                    } label: {
+                        Label(String(localized: "Unlock with Touch ID", table: "Secrets"),
+                              systemImage: "touchid")
+                    }
+                    .disabled(unlock.isWorking)
+                    .accessibilityLabel(String(localized: "Unlock with Touch ID", table: "Secrets"))
+                }
                 Button(creates ? String(localized: "Create") : String(localized: "Unlock"), action: submit)
                     .keyboardShortcut(.defaultAction)
                     .disabled(unlock.isWorking || unlock.password.isEmpty)
                     .accessibilityLabel(creates ? String(localized: "Create the database")
                                                 : String(localized: "Unlock the database"))
+            }
+        }
+    }
+
+    /// "Save the password in the Keychain and unlock with Touch ID", or why Touch ID is not offered (R2.6).
+    @ViewBuilder private var touchIDRows: some View {
+        @Bindable var unlock = unlock
+        if let touchID = unlock.touchID {
+            if touchID.canRemember {
+                Toggle(String(localized: "Save the password in the Keychain and unlock with Touch ID",
+                              table: "Secrets"),
+                       isOn: $unlock.remember)
+                    .toggleStyle(.checkbox)
+                    .font(.caption)
+                    .accessibilityLabel(String(
+                        localized: "Save the password in the Keychain and unlock with Touch ID",
+                        table: "Secrets"))
+            } else if touchID.needsSignedApp {
+                Text(String(localized: "Touch ID needs the signed app (scripts/macos.sh install)",
+                            table: "Secrets"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
         }
     }

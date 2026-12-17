@@ -25,6 +25,75 @@ import Testing
             diskBusyPercent: busy, diskReadBps: read, diskWriteBps: write)
     }
 
+    // MARK: Thresholds
+
+    @Test func aDiskAlertEditsThatDisksThresholdsAndSaysWhetherTheAlertGoes() throws {
+        let alert = MachineAlert(kind: .disk, message: "/data is 95% full (100 GB free)",
+                                 limit: AlertLimit(percent: 90, freeBytes: 200_000_000_000),
+                                 mount: "/data")
+        let machine = Mk.machine("mbp", alerts: [alert], metrics: Self.metrics())
+        let edit = try #require(ThresholdEdit(alert: alert, machine: machine))
+        #expect(edit.title == "Disk alert on mbp: /data")
+        #expect((edit.percent, edit.freeGB, edit.currentPercent) == (90, 200, 95))
+        #expect(!edit.diskHasOwn)
+        #expect(edit.percentToClear == 96)
+        #expect(edit.wouldAlert(percent: 95, freeGB: 200))
+        #expect(!edit.wouldAlert(percent: 96, freeGB: 200))
+        // Either limit clears it: 100 GB free is not under 100 GB.
+        #expect(!edit.wouldAlert(percent: 90, freeGB: 100))
+        #expect(edit.request(percent: 97, freeGB: 200)
+            == ThresholdsRequest(machine: "mbp", diskFreeBytes: 200_000_000_000, diskPercent: 97,
+                                 mount: "/data"))
+        #expect(edit.request(percent: 0, freeGB: 200) == nil)
+        #expect(edit.request(percent: 97, freeGB: -1) == nil)
+        #expect(edit.command(percent: 97, freeGB: 200)
+            == "hostler machines threshold mbp --disk /data --disk-percent 97")
+        #expect(edit.command(percent: 97, freeGB: 2.5)
+            == "hostler machines threshold mbp --disk /data --disk-percent 97 --disk-free-gb 2.5")
+        #expect(edit.resetRequest == ThresholdsRequest(machine: "mbp", reset: true, mount: "/data"))
+
+        // A mount that needs quoting; a disk with thresholds of its own.
+        var spaced = alert
+        spaced.mount = "/Volumes/My Disk"
+        var metrics = Self.metrics()
+        metrics.disks[1].mount = "/Volumes/My Disk"
+        let own = Mk.machine("mbp", metrics: metrics, thresholds: Mk.thresholds(disks: [
+            DiskThresholds(mount: "/Volumes/My Disk", ownThresholds: true, diskPercent: 90,
+                           diskFreeBytes: 200_000_000_000),
+        ]))
+        let edit2 = try #require(ThresholdEdit(alert: spaced, machine: own))
+        #expect(edit2.diskHasOwn)
+        // An entry with only the alert switch has nothing to go back from (P-16).
+        let switchOnly = Mk.machine("mbp", metrics: metrics, thresholds: Mk.thresholds(disks: [
+            DiskThresholds(mount: "/Volumes/My Disk", diskPercent: 90,
+                           diskFreeBytes: 200_000_000_000, alert: true),
+        ]))
+        #expect(try #require(ThresholdEdit(alert: spaced, machine: switchOnly)).diskHasOwn == false)
+        #expect(edit2.command(percent: 97, freeGB: 200)
+            == "hostler machines threshold mbp --disk '/Volumes/My Disk' --disk-percent 97")
+    }
+
+    @Test func memoryAndCpuAlertsEditTheMachinesPercentAndUnreachableHasNone() throws {
+        let memory = MachineAlert(kind: .memory, message: "memory is 96% used",
+                                  limit: AlertLimit(percent: 95))
+        let machine = Mk.machine("m1", metrics: Self.metrics(cpu: 97, memory: 96))
+        let edit = try #require(ThresholdEdit(alert: memory, machine: machine))
+        #expect(edit.freeGB == nil)
+        #expect(edit.wouldAlert(percent: 96, freeGB: nil))
+        #expect(!edit.wouldAlert(percent: 97, freeGB: nil))
+        #expect(edit.request(percent: 98, freeGB: nil) == ThresholdsRequest(machine: "m1", memoryPercent: 98))
+        #expect(edit.command(percent: 98, freeGB: nil) == "hostler machines threshold m1 --memory-percent 98")
+
+        let cpu = MachineAlert(kind: .cpu, message: "CPU is 97% busy", limit: AlertLimit(percent: 95))
+        let cpuEdit = try #require(ThresholdEdit(alert: cpu, machine: machine))
+        #expect(cpuEdit.request(percent: 99, freeGB: nil) == ThresholdsRequest(machine: "m1", cpuPercent: 99))
+        #expect(cpuEdit.percentToClear == 98)
+
+        #expect(ThresholdEdit(alert: MachineAlert(kind: .unreachable, message: "gone"), machine: machine) == nil)
+        // An alert from an older service, without its limit: nothing to edit.
+        #expect(ThresholdEdit(alert: MachineAlert(kind: .disk, message: "/ is full"), machine: machine) == nil)
+    }
+
     // MARK: State
 
     @Test func theStateSaysAPendingActionFirstThenTheReadState() {
@@ -63,6 +132,18 @@ import Testing
         #expect(row.ioText == "1%")
         #expect(row.uptimeText == "89 d")
         #expect(row.alerts.count == 1)
+    }
+
+    @Test func theRowShowsTheMainDiskWithItsMountInTheTooltip() {
+        var machine = Mk.machine("vps1", metrics: Self.metrics())
+        machine.mainDisk = "/"
+        let row = machineRow(machine, nowMs: Mk.now)
+        #expect(row.diskPercent == 63)
+        #expect(row.diskMount == "/")
+        #expect(row.diskText == "63% · \(MachineText.bytes(3_700_000_000)) free")
+        // A main disk the read does not have (the service never says so; the fullest then).
+        machine.mainDisk = "/gone"
+        #expect(machineRow(machine, nowMs: Mk.now).diskMount == "/data")
     }
 
     @Test func withoutABusyFigureDiskIOIsTheTraffic() {
@@ -180,6 +261,54 @@ import Testing
         #expect(rows.map(\.fraction) == [0.63, 0.95])
         #expect(rows[0].text == "63% used · \(MachineText.bytes(3_700_000_000)) free of \(MachineText.bytes(10_500_000_000))")
         #expect(diskRows(nil).isEmpty)
+        #expect(rows.allSatisfy { !$0.system && !$0.main && !$0.alerts && $0.marks.isEmpty })
+    }
+
+    @Test func diskRowsCarryTheirMarksAndTheSwitchSendsTheDefaultWhereItMatches() {
+        var metrics = Self.metrics()
+        metrics.disks[0].system = true
+        metrics.disks[0].alerts = true
+        let rows = diskRows(metrics, mainDisk: "/data")
+        #expect(rows.map(\.marks) == [["System"], ["Main"]])
+        #expect(rows.map(\.alerts) == [true, false])
+        #expect(rows[0].accessibilityText.hasPrefix("/, System: 63% used"))
+        // The system disk: off is explicit, on is the default again; another disk the opposite.
+        #expect(rows[0].alertRequest(machine: "m", on: false)
+            == ThresholdsRequest(machine: "m", alert: .off, mount: "/"))
+        #expect(rows[0].alertRequest(machine: "m", on: true)
+            == ThresholdsRequest(machine: "m", alert: .default, mount: "/"))
+        #expect(rows[1].alertRequest(machine: "m", on: true)
+            == ThresholdsRequest(machine: "m", alert: .on, mount: "/data"))
+        #expect(rows[1].alertRequest(machine: "m", on: false)
+            == ThresholdsRequest(machine: "m", alert: .default, mount: "/data"))
+        #expect(rows[1].alertCommand(machine: "m", on: true) == "hostler machines alerts m /data on")
+        #expect(diskRows(metrics, mainDisk: "/").map(\.marks) == [["System", "Main"], []])
+    }
+
+    @Test func theMainDiskPickerOffersTheSystemDiskThenEveryMount() {
+        var metrics = Self.metrics()
+        metrics.disks[0].system = true
+        var machine = Mk.machine("m", metrics: metrics)
+        #expect(mainDiskOptions(machine).map(\.mount) == [nil, "/", "/data"])
+        #expect(mainDiskOptions(machine).map(\.title) == ["System disk (/)", "/", "/data"])
+        #expect(mainDiskOptions(machine).map(\.id) == ["", "/", "/data"])
+        // A configured disk that is unplugged stays choosable; no system disk read: no mount.
+        machine.mainDiskSetting = "/Volumes/Backup"
+        machine.metrics?.disks[0].system = false
+        #expect(mainDiskOptions(machine).map(\.title)
+            == ["System disk", "/", "/data", "/Volumes/Backup"])
+        #expect(mainDiskOptions(Mk.machine("x")).map(\.title) == ["System disk"])
+    }
+
+    @Test func thePickerSendsTheMainDiskAndShowsTheServicesRefusal() async {
+        let f = WindowFixture()
+        let error = HostlerError(code: .badRequest, message: "mount \"\": a mount point is 1–255 characters",
+                                 details: .object([:]), recovery: nil)
+        await f.transport.fail(.machinesMainDisk, with: .service(error))
+        #expect(await f.machines.setMainDisk(machine: "m", mount: "/data")
+            == .app(.service(message: error.message, recovery: nil)))
+        #expect(await f.transport.calls
+            == [.machinesMainDisk(MainDiskRequest(machine: "m", mount: "/data"))])
     }
 
     @Test func pendingAndLastPowerTexts() {

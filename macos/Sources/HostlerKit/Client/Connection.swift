@@ -21,9 +21,8 @@ public enum ConnectionIncoming: Sendable, Equatable {
     case event(SeqEvent)
     /// An event frame that did not decode: something was not delivered, so the reader resyncs.
     case unreadableEvent
-    /// A successful `secrets.prove` or `secrets.unlock` on this connection gave this grant.
-    /// `asOfSeq`: for an unlock, its status's `as_of_seq` (the lock state the grant belongs to,
-    /// its own `secrets.lock_changed` included); `nil` for a prove.
+    /// A proof, unlock, replacement or import that created a vault granted this connection.
+    /// The status point covers the operation's own lock event. A proof has no status point.
     case granted(ProofGrant, asOfSeq: UInt64?)
     /// A `secrets.prove` or `secrets.unlock` failed (or its outcome is unknown): the service
     /// voids the connection's grant on a failed attempt (spec §8.5).
@@ -390,15 +389,19 @@ public actor HostlerConnection: HostlerTransport {
         range.count == 4 && Array(raw[range]) == Array("null".utf8)
     }
 
-    /// The grant a successful prove or unlock answers.
+    /// The grant and the status point covering the lock event that issued it.
     static func grant(of method: HostlerMethod, in data: Data) -> (ProofGrant, UInt64?)? {
         switch method {
         case .secretsProve:
             return (try? JSONDecoder().decode(ProofGrant.self, from: data)).map { ($0, nil) }
-        case .secretsUnlock:
+        case .secretsUnlock, .secretsRecreate:
             guard let outcome = try? JSONDecoder().decode(UnlockOutcome.self, from: data)
             else { return nil }
             return (outcome.grant, outcome.status.asOfSeq)
+        case .secretsImportArchive:
+            guard let outcome = try? JSONDecoder().decode(ImportArchiveOutcome.self, from: data),
+                  let grant = outcome.grant else { return nil }
+            return (grant, outcome.status?.asOfSeq)
         default:
             return nil
         }

@@ -264,6 +264,65 @@ Only a Debug build reads these; a Release build ignores them. Never install a De
       menu; `scripts/macos.sh app` itself fails if the Release binary contains either variable
       name or the Debug menu's marker.
 
+## 9a. Secrets in the window, Touch ID, the archive (P7d)
+
+Touch ID needs the Developer ID build: `scripts/macos.sh app --sign` with the owner's profile
+(R2.7; without it the script stops with "no provisioning profile at …"). An ad-hoc build shows
+"Touch ID needs the signed app (scripts/macos.sh install)" instead and nothing else. Steps that
+need the sensor are marked **OWNER**. Never use the owner's home: the Keychain item is per
+`HOSTLER_HOME`, and Forget removes this home's item only.
+
+- [ ] **The signature.** Steps: `codesign -dv --entitlements - tmp/app/Hostler.app`;
+      `codesign --verify --strict tmp/app/Hostler.app`. Expected: Authority "Developer ID
+      Application: … (68QJJA7HK9)" with the SHA-1 the script printed, TeamIdentifier
+      68QJJA7HK9, `keychain-access-groups` = `68QJJA7HK9.io.github.tapyard.hostler.app`; verify
+      OK; the app launches.
+- [ ] **Create and unlock in the window.** Steps: a scratch home with no database and no
+      approved project; Window › Secrets: create with "Save the password in the Keychain and unlock with
+      Touch ID" off; lock with the Secrets header's Lock; unlock in the Secrets section, opening and cancelling the key-file chooser once.
+      Expected: the form shows above "No project is registered yet"; the chooser opens over the
+      window (the popover is not involved); unlocked; nothing typed shows in the popover's form;
+      Accounts shows the same form while locked; closing the main window clears its form.
+- [ ] **OWNER: Touch ID.** Steps: lock; unlock in the window with "Save the password in the
+      Keychain and unlock with Touch ID" on; lock; press "Unlock with Touch ID". Expected: the system sheet says "unlock
+      the hostler secrets database"; unlocked; the Secrets header shows "Touch ID: on · Forget";
+      no prompt appeared just from opening the form.
+- [ ] **OWNER: one prompt per service start.** Steps: `HOSTLER_HOME="$SCRATCH"
+      target/debug/hostler service restart`. Expected: the app asks once by itself; touching
+      unlocks; a cancel leaves it locked and it does not ask again until the next restart.
+- [ ] **OWNER: the gate.** Steps: approve a scratch repo, set a secret, Reveal it and press
+      "Use Touch ID" in the gate sheet. Expected: the value shows; the typed password was never
+      asked for.
+- [ ] **Export.** Steps: Database › Export…; the gate; check one secret and the Accounts
+      section; archive password twice; "Put the key file into the archive" on; "The recipient
+      must set a new password" on; Export… → save as `$SCRATCH/share.zip`. Expected: Export…
+      stays disabled until something is checked and both fields are set; the result line
+      "Exported 1 secrets and 1 accounts to share.zip." with Show in Finder; `unzip -l` lists
+      `manifest.json`, `secrets.kdbx`, `secrets.keyx`; the manifest names no project, secret or
+      account.
+- [ ] **Replace the Database….** Steps: Database › Replace the Database… (or, locked, "Forgot
+      the master password? Replace the database…"); tick "I understand…", a new password twice;
+      Replace. Expected: Replace stays disabled until the checkbox and both fields are set; the
+      sheet then names `hostler.kdbx.replaced-<time>` with Show in Finder; "Replaced databases"
+      lists it; "Touch ID: on" is gone; the old password no longer unlocks, the new one does.
+- [ ] **Import into a new database.** Steps: a second scratch home with no database; Secrets ›
+      "Import from an archive…" → `share.zip` → its password → Open; map the archive project onto
+      an approved one; the new master password = the archive's password, then another one.
+      Expected: with the same password the service refuses ("the new master password must differ
+      from the archive's password") and nothing is created; with another one the database is
+      created, unlocked, the secret is listed without a refresh, and Reveal works at once.
+- [ ] **Import into a database.** Steps: Import… the same archive again (unlocked): the gate,
+      the secret Overwrite, the account Skip; Import; tick "Move the archive to the Trash"; Done.
+      Expected: "Imported 0, replaced 1, skipped 1." with the account skipped as "exists"; the
+      archive is in the Trash.
+- [ ] **Forget.** Steps: Secrets header › Forget. Expected: "Touch ID: on" goes; the unlock form
+      no longer offers "Unlock with Touch ID".
+- [ ] **OWNER: Turn On while unlocked.** Steps: after Forget, unlocked: the header shows "Touch
+      ID: off · Turn On…"; Turn On… with a wrong password, then with the right one; lock; "Unlock
+      with Touch ID". Expected: the wrong password shows "Wrong master password or key file." and
+      saves nothing; the right one closes the sheet and the header shows "Touch ID: on"; the
+      field is empty when the sheet opens again; Touch ID unlocks.
+
 ## 10. Russian (spec §9.5)
 
 The interface follows the system language; CLI output and the contract stay English.

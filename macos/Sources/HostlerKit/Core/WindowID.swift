@@ -7,4 +7,5 @@ import Foundation
 /// target because `AppKitWindowRaiser` classifies windows by it.
 public enum WindowID {
     public static let main = "main"
+    public static let about = "about"
 }

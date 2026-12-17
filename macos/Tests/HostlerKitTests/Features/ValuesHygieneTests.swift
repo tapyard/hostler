@@ -19,6 +19,11 @@ import Testing
         "Sources/HostlerKit/Services/Pasteboard.swift",
         "Sources/HostlerKit/Services/LoginItem.swift",
         "Sources/HostlerKit/Services/OpenPanel.swift",
+        "Sources/HostlerKit/Services/MasterPasswordKeychain.swift",
+        "Sources/HostlerKit/Features/TouchIDUnlock.swift",
+        "Sources/HostlerKit/Features/RecreateController.swift",
+        "Sources/HostlerKit/Features/ExportController.swift",
+        "Sources/HostlerKit/Features/ImportController.swift",
         "Sources/Hostler/App/UserNotifier.swift",
         "Sources/Hostler/UI/MenuBar/PopoverView.swift",
         "Sources/Hostler/UI/MenuBar/PopoverRows.swift",
@@ -30,9 +35,11 @@ import Testing
         "Sources/Hostler/UI/Settings/SettingsView.swift",
     ]
 
-    /// What a `Log.…` line in these files may interpolate: the fixed event and an error code.
+    /// What a `Log.…` line in these files may interpolate: the fixed event, an error code, and
+    /// a Keychain status number (P7d).
     static let allowedInterpolations: Set<String> = [
         "text.description, privacy: .public", #"code?.rawValue ?? "-", privacy: .public"#,
+        "status, privacy: .public",
     ]
 
     static func read(_ file: String) throws -> String {

@@ -26,7 +26,7 @@ import Testing
             "the hostler secrets database is locked; a person runs `hostler unlock` in a terminal (agents ask the operator)",
             details: .object(["state": .string("locked")]))
         #expect(error == .service(
-            message: "The secrets database is locked. Unlock it in hostler's menu bar panel.",
+            message: "The secrets database is locked. Unlock it in the Secrets section or the menu bar panel.",
             recovery: nil))
     }
 
@@ -34,7 +34,7 @@ import Testing
         let error = Self.service(.secretsLocked, "there is no hostler secrets database yet; …",
                                  details: .object(["state": .string("missing")]))
         #expect(error == .service(
-            message: "No secrets database exists yet. Create one in hostler's menu bar panel.",
+            message: "No secrets database exists yet. Create one in the Secrets section or the menu bar panel.",
             recovery: nil))
     }
 
@@ -44,10 +44,18 @@ import Testing
                                   recovery: "Check the password and the key file, then try again."))
     }
 
+    /// P7d (T4-R1-4): an unlock failure that names its reason keeps the service's words.
+    @Test func anUnreadableKeyFileIsNotCalledAWrongPassword() {
+        let error = Self.service(.unlockFailed, "the key file cannot be read",
+                                 details: .object(["reason": .string("key_file_unreadable")]))
+        #expect(error == .service(message: "the key file cannot be read",
+                                  recovery: "Unlock it in the Secrets section or the menu bar panel."))
+    }
+
     @Test func anyOtherUnlockRecoveryIsTheMenuBarPanel() {
         let error = Self.service(.secretsConflict, "hostler.kdbx was changed outside hostler …")
         #expect(error == .service(message: "hostler.kdbx was changed outside hostler …",
-                                  recovery: "Unlock it in hostler's menu bar panel."))
+                                  recovery: "Unlock it in the Secrets section or the menu bar panel."))
     }
 
     @Test func otherRecoveriesStayAsTheServiceWroteThem() {

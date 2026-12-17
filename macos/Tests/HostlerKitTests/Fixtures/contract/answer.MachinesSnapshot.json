@@ -14,7 +14,12 @@
       "alerts": [
         {
           "kind": "disk",
-          "message": "/ is 91% full (0.9 GB free)"
+          "limit": {
+            "free_bytes": 20000000000,
+            "percent": 80
+          },
+          "message": "/ is 91% full (0.9 GB free)",
+          "mount": "/"
         }
       ],
       "always_on": true,
@@ -38,6 +43,8 @@
       },
       "last_probe_ms": 1700000000000,
       "last_seen_ms": 1700000000000,
+      "main_disk": "/",
+      "main_disk_setting": "/",
       "metrics": {
         "cpu_percent": 3,
         "cpus": 1,
@@ -46,8 +53,10 @@
         "disk_write_bps": 0,
         "disks": [
           {
+            "alerts": true,
             "free_bytes": 3700011008,
             "mount": "/",
+            "system": true,
             "total_bytes": 10477203456,
             "used_percent": 63
           }
@@ -74,6 +83,21 @@
       },
       "probe_error": null,
       "state": "online",
+      "thresholds": {
+        "cpu_percent": 95,
+        "disk_free_bytes": 20000000000,
+        "disk_percent": 80,
+        "disks": [
+          {
+            "alert": false,
+            "disk_free_bytes": 20000000000,
+            "disk_percent": 97,
+            "mount": "/data",
+            "own_thresholds": true
+          }
+        ],
+        "memory_percent": 95
+      },
       "title": "VPS in Amsterdam"
     }
   ]

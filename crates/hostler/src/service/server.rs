@@ -22,6 +22,7 @@ use zeroize::Zeroizing;
 
 use super::events::{EventBus, LineBytes, Outbound, PendingEvents, Published};
 use super::lifecycle;
+use super::updates::UpdateChecker;
 use crate::claims::engine::{ClaimsEngine, heavy_view, no_heavy, resolve_workspace};
 use crate::contract::accounts::AccountInfo;
 use crate::contract::claims::{Overview, ResourceId, errors as claims_errors};
@@ -143,6 +144,7 @@ struct Shared {
     devices: Arc<DevicesService>,
     /// P7: machines; its own mutex, never held across ssh.
     machines: Arc<crate::machines::service::MachinesService>,
+    updates: Arc<UpdateChecker>,
     /// Every secrets job and its reply; a stop drains them before the vault is locked.
     jobs: TaskTracker,
     events: EventBus,
@@ -206,6 +208,7 @@ pub async fn serve(
     secrets: SecretsEngine,
     devices: Arc<DevicesService>,
     machines: Arc<crate::machines::service::MachinesService>,
+    updates: Arc<UpdateChecker>,
     events: EventBus,
     shutdown: watch::Sender<bool>,
 ) -> anyhow::Result<()> {
@@ -219,6 +222,7 @@ pub async fn serve(
         secrets: Arc::new(secrets),
         devices: devices.clone(),
         machines: machines.clone(),
+        updates,
         jobs: TaskTracker::new(),
         events,
         contract_version: lifecycle::service_contract_version(),
@@ -254,6 +258,7 @@ pub async fn serve(
 
     let poller = tokio::spawn(devices.clone().run_poller());
     let machines_poller = tokio::spawn(machines.run_poller());
+    let updates_poller = tokio::spawn(shared.updates.clone().run());
     let claims_feed = {
         let shared = shared.clone();
         tokio::spawn(async move {
@@ -347,6 +352,10 @@ pub async fn serve(
     let _ = tokio::time::timeout(CLAIMS_LOCK_BOUND, claims_ticker).await;
     poller.abort();
     machines_poller.abort();
+    updates_poller.abort();
+    // T5-R6-1: the poller's drop stores an acknowledged update-check setting; wait for it before
+    // the service lock is released, so a successor reads it (bounded: SQLite's busy timeout).
+    let _ = tokio::time::timeout(Duration::from_secs(10), updates_poller).await;
     claims_feed.abort();
     shared.jobs.close();
     let drained = shared.jobs.wait();
@@ -626,9 +635,7 @@ async fn write_loop(
 struct ConnState {
     hello_ok: bool,
     events: Option<broadcast::Receiver<Published>>,
-    /// The proof this connection holds (spec §8.5): installed after a successful
-    /// `secrets.prove` or `secrets.unlock` that answered one, cleared by a failed one, dropped
-    /// with the connection. Every gated method is admitted against it.
+    /// Live proof for gated methods on this connection only (spec §8.5).
     grant: Option<GrantMeta>,
     /// The peer's pid, read at accept; log lines only (R2-5).
     peer_pid: Option<u32>,
@@ -657,21 +664,23 @@ impl ConnState {
     }
 }
 
-/// R2-3: a prove or unlock that succeeded with a grant installs it; one that failed clears
-/// the connection's grant; anything else leaves it.
+/// R2-3 and P7d P-2: a successful prove, unlock, recreate or import_archive that answered a grant
+/// installs it; a failed prove or unlock clears the connection's grant; a failed recreate or
+/// import (or any other method) leaves it as it was.
 fn apply_grant(
     grant: &mut Option<GrantMeta>,
-    grants: bool,
+    method: &str,
     succeeded: bool,
     answered: Option<GrantMeta>,
 ) {
-    if !grants {
-        return;
-    }
-    match (succeeded, answered) {
-        (true, Some(meta)) => *grant = Some(meta),
-        (true, None) => {}
-        (false, _) => *grant = None,
+    match (method, succeeded, answered) {
+        (
+            "secrets.prove" | "secrets.unlock" | "secrets.recreate" | "secrets.import_archive",
+            true,
+            Some(meta),
+        ) => *grant = Some(meta),
+        ("secrets.prove" | "secrets.unlock", false, _) => *grant = None,
+        _ => {}
     }
 }
 
@@ -806,8 +815,8 @@ enum Reply {
     Frame(ServerFrame),
     /// The reply to an accepted `service.shutdown`: written, then the service stops.
     Stop(ServerFrame),
-    /// A secrets reply; the token keeps a stop waiting until it is written. The grant is the
-    /// one a successful prove or unlock answered (R2-3), for `handle_request` to install.
+    /// The token keeps a stop waiting until the reply is written. `handle_request` installs
+    /// any grant returned by the engine on this connection.
     Secrets(SecretsOut, TaskTrackerToken, Option<GrantMeta>),
 }
 
@@ -1224,14 +1233,11 @@ async fn handle_request(
             return Some(account_reply(id, versioned, shared).await);
         }
         versioned if SecretsEngine::handles(&versioned) => {
-            let grants = matches!(
-                versioned,
-                Request::SecretsProve(_) | Request::SecretsUnlock(_)
-            );
+            let method = crate::contract::methods::method_name(&versioned);
             let reply = secrets_reply(id, versioned, shared, conn.caller()).await;
             if let Reply::Secrets(out, _, answered) = &reply {
                 let succeeded = !matches!(out, SecretsOut::Frame(ServerFrame::Error { .. }));
-                apply_grant(&mut conn.grant, grants, succeeded, *answered);
+                apply_grant(&mut conn.grant, method, succeeded, *answered);
             }
             return Some(reply);
         }
@@ -1255,6 +1261,9 @@ async fn handle_request(
             response(id, shared.machines.refresh(machine, wait).await)
         }
         Request::MachinesPower(req) => response(id, shared.machines.power(req).await),
+        Request::MachinesMainDisk(req) => response(id, shared.machines.set_main_disk(&req)),
+        Request::ServiceUpdateCheck(req) => response(id, shared.updates.check(&req).await),
+        Request::MachinesThresholds(req) => response(id, shared.machines.set_thresholds(&req)),
         versioned if handles_claims(&versioned) => claims_reply(id, versioned, shared).await,
         versioned if handles_devices(&versioned) => devices_reply(id, versioned, shared).await,
         Request::HeavyAcquire(req) => heavy_acquire(id, req, shared).await,
@@ -1682,6 +1691,7 @@ async fn status(shared: &Shared) -> Result<ServiceStatus, HostlerError> {
         boot_id: crate::procs::local_boot_id(),
         instance: Some(shared.instance.clone()),
         exe: shared.exe.clone(),
+        update: shared.updates.status(),
     })
 }
 
@@ -1803,6 +1813,10 @@ mod tests {
             r#"{"id":8,"method":"secret.materialize","params":"curl hunter2-canary"}"#,
             r#"{"id":8,"method":"secret.materialize","params":{"names":"hunter2-canary"}}"#,
             r#"{"id":9,"method":"secrets.unlock","params":{"password":["hunter2-canary"]}}"#,
+            r#"{"id":9,"method":"secrets.recreate","params":"hunter2-canary"}"#,
+            r#"{"id":9,"method":"secrets.export","params":"hunter2-canary"}"#,
+            r#"{"id":9,"method":"secrets.import_preview","params":"hunter2-canary"}"#,
+            r#"{"id":9,"method":"secrets.import_archive","params":"hunter2-canary"}"#,
             // The method cannot be read: treated as sensitive.
             r#"{"id":10,"method":7,"params":"hunter2-canary"}"#,
         ];
@@ -1908,6 +1922,10 @@ mod tests {
                 events.clone(),
             )
             .0,
+            updates: Arc::new(UpdateChecker::new(
+                Store::open_in_memory().unwrap(),
+                events.clone(),
+            )),
             machines: crate::machines::service::MachinesService::new(
                 dir.join("machines.toml"),
                 events.clone(),
@@ -2586,8 +2604,7 @@ mod tests {
         assert_eq!(snapshot["capacity"], 2);
     }
 
-    /// R2-3: a successful prove/unlock with a grant installs it; a failed one clears it;
-    /// other methods never touch it.
+    /// The install-on-success and void-on-failure lists of `apply_grant`.
     #[test]
     fn grant_plumbing() {
         let meta = GrantMeta {
@@ -2598,17 +2615,26 @@ mod tests {
             expires_at_ms: 9_000,
             generation_at_grant: 4,
         };
-        let mut grant = None;
-        apply_grant(&mut grant, true, true, Some(meta));
+        for method in [
+            "secrets.prove",
+            "secrets.unlock",
+            "secrets.recreate",
+            "secrets.import_archive",
+        ] {
+            let mut grant = None;
+            apply_grant(&mut grant, method, true, Some(meta));
+            assert_eq!(grant, Some(meta), "{method}");
+            apply_grant(&mut grant, method, true, None);
+            assert_eq!(grant, Some(meta), "{method}");
+            apply_grant(&mut grant, method, false, Some(other));
+            let keep = matches!(method, "secrets.recreate" | "secrets.import_archive");
+            assert_eq!(grant, keep.then_some(meta), "{method}");
+        }
+        let mut grant = Some(meta);
+        apply_grant(&mut grant, "secrets.export", true, Some(other));
         assert_eq!(grant, Some(meta));
-        apply_grant(&mut grant, true, true, None);
+        apply_grant(&mut grant, "secrets.export", false, None);
         assert_eq!(grant, Some(meta));
-        apply_grant(&mut grant, false, true, Some(other));
-        assert_eq!(grant, Some(meta), "not a prove or unlock");
-        apply_grant(&mut grant, false, false, None);
-        assert_eq!(grant, Some(meta));
-        apply_grant(&mut grant, true, false, Some(other));
-        assert_eq!(grant, None);
     }
 
     /// The plumbing end to end: a successful unlock grants its connection; a wrong unlock on

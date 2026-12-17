@@ -10,6 +10,9 @@
     "preserved_files": [
       "/state/hostler.kdbx.prev-1"
     ],
+    "replaced_files": [
+      "/state/hostler.kdbx.replaced-20261217T120000Z"
+    ],
     "state": "unlocked"
   }
 }

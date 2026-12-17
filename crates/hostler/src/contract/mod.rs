@@ -15,12 +15,13 @@ pub mod projects;
 pub mod secrets;
 #[cfg(test)]
 mod swift;
+pub mod updates;
 pub mod values;
 pub mod wire;
 
 use serde::{Deserialize, Serialize};
 
-pub const CONTRACT_VERSION: u32 = 6;
+pub const CONTRACT_VERSION: u32 = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
@@ -139,8 +140,8 @@ mod tests {
     }
 
     #[test]
-    fn contract_version_is_6() {
-        assert_eq!(CONTRACT_VERSION, 6);
+    fn contract_version_is_8() {
+        assert_eq!(CONTRACT_VERSION, 8);
     }
 
     /// P5 Task 1: every wire type is defined under `contract/` (Task 3's generator reads only

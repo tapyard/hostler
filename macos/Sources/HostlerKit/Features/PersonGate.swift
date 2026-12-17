@@ -111,6 +111,9 @@ public final class PersonGate {
     public enum Presenter: Equatable, Sendable {
         case popover
         case window
+        /// A sheet of the window (Export, Import) shows the form inline: a second sheet over
+        /// it would not present.
+        case sheet
     }
 
     /// The sheet's explanation (spec §8.2, §8.5): it says what the proof is and what it is not.
@@ -134,6 +137,8 @@ public final class PersonGate {
     public private(set) var message: String?
     public private(set) var recovery: String?
     public let limit: ProofLimit
+    /// The app's Touch ID: the sheet's "Use Touch ID" (R2.6); `nil` offers none.
+    public let touchID: TouchIDUnlock?
 
     @ObservationIgnored private let client: HostlerClient
     @ObservationIgnored private let clock: any WallClock
@@ -143,10 +148,12 @@ public final class PersonGate {
 
     /// - Parameter grant: the connection's grant (`ConnectionController.grant`).
     public init(client: HostlerClient, clock: any WallClock, limit: ProofLimit,
-                grant: @escaping @MainActor () -> ProofGrant?, log: any ValuesLogging) {
+                grant: @escaping @MainActor () -> ProofGrant?, log: any ValuesLogging,
+                touchID: TouchIDUnlock? = nil) {
         self.client = client
         self.clock = clock
         self.limit = limit
+        self.touchID = touchID
         self.grant = grant
         self.log = log
     }
@@ -224,6 +231,22 @@ public final class PersonGate {
         }
     }
 
+    /// The sheet's "Use Touch ID": proves the saved password instead of a typed one. A cancel
+    /// leaves the sheet asking; a wrong key removes the item and says so (R2.6, P-8).
+    public func proveWithTouchID() {
+        guard phase == .asking, waiter != nil, let touchID, touchID.isOffered,
+              !limit.isWaiting
+        else { return }
+        password.clear()
+        phase = .proving
+        message = nil
+        recovery = nil
+        Task { [weak self] in
+            let result = await touchID.prove()
+            self?.provedWithTouchID(result)
+        }
+    }
+
     /// The sheet's Cancel.
     public func cancel() {
         password.clear()
@@ -272,6 +295,21 @@ public final class PersonGate {
                 message = shown.errorDescription
                 recovery = shown.recoverySuggestion
             }
+        }
+    }
+
+    private func provedWithTouchID(_ result: TouchIDResult<ProofGrant>) {
+        guard phase == .proving else { return }
+        switch result {
+        case .done(let grant):
+            proved(.success(grant))
+        case .cancelled, .skipped, .limited:
+            phase = .asking
+        case .failed(let error):
+            log.event("gate: touch id failed")
+            phase = .asking
+            message = error.errorDescription
+            recovery = error.recoverySuggestion
         }
     }
 

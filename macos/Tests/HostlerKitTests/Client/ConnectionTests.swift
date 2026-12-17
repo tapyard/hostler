@@ -96,7 +96,7 @@ let statusJSON = """
         let hello = Task { try await connection.hello(client: "hostler-app 0.0.4") }
         let frame = try await wire.peer.nextFrame()
         #expect(frame == .object(["id": .int(1), "method": .string("hello"),
-                                  "params": .object(["contract_version": .int(6),
+                                  "params": .object(["contract_version": .int(8),
                                                      "client": .string("hostler-app 0.0.4")])]))
         try await wire.peer.answer(frame["id"], result: """
             {"contract_version":5,"service_version":"0.0.4","boot_id":"b1","instance":"i1"}
@@ -151,7 +151,7 @@ let statusJSON = """
         let wire = try await Wire.open()
         let names = try FileManager.default.contentsOfDirectory(atPath: ContractFixtures.directory.path)
             .filter { $0.hasPrefix("event.") }.sorted()
-        #expect(names.count == 11)
+        #expect(names.count == 12)
         for name in names {
             let fixture = try ContractFixtures.json(name)
             let line = try fixture.encoded()
@@ -269,6 +269,23 @@ let statusJSON = """
         _ = try await withDeadline("unlock") { try await unlock.value }
         #expect(try await wire.incoming.next() == .granted(ProofGrant(expiresAtMs: 9), asOfSeq: 7))
         await wire.close()
+    }
+
+    @Test func recreateAndVaultCreationReportTheGrantAndItsStatusPoint() throws {
+        for (method, name) in [(HostlerMethod.secretsRecreate, "UnlockOutcome"),
+                               (.secretsImportArchive, "ImportArchiveOutcome")] {
+            let data = try ContractFixtures.data("answer.\(name).json")
+            let (grant, point) = try #require(HostlerConnection.grant(of: method, in: data))
+            #expect(grant == ProofGrant(expiresAtMs: 121000))
+            #expect(point == 14)
+        }
+    }
+
+    @Test func importingIntoAnExistingVaultReportsNoGrant() throws {
+        let outcome = ImportArchiveOutcome(createdVault: false, stored: [], overwritten: [],
+                                           skipped: [], answeredRequests: [])
+        let data = try JSONEncoder().encode(outcome)
+        #expect(HostlerConnection.grant(of: .secretsImportArchive, in: data) == nil)
     }
 
     @Test func aFailedProveVoidsTheGrant() async throws {

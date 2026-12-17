@@ -109,11 +109,18 @@ enum Mk {
                         pending: PendingPower? = nil, lastPower: PowerRecord? = nil,
                         lastSeenMs: Int64? = now, history: [MachineSample] = [],
                         title: String? = nil, group: String? = nil,
-                        host: String? = nil) -> MachineView {
+                        host: String? = nil,
+                        thresholds: MachineThresholds = thresholds()) -> MachineView {
         MachineView(name: name, title: title, group: group, host: host ?? name, os: .linux,
                     alwaysOn: false, actions: actions, state: state, lastSeenMs: lastSeenMs,
-                    lastProbeMs: now, metrics: metrics, alerts: alerts, pending: pending,
-                    lastPower: lastPower, history: history)
+                    lastProbeMs: now, metrics: metrics, alerts: alerts, thresholds: thresholds,
+                    pending: pending, lastPower: lastPower, history: history)
+    }
+
+    /// The defaults of machines.toml, with `disks` of their own.
+    static func thresholds(disks: [DiskThresholds] = []) -> MachineThresholds {
+        MachineThresholds(diskPercent: 90, diskFreeBytes: 20_000_000_000, memoryPercent: 95,
+                          cpuPercent: 95, disks: disks)
     }
 
     static func requests(seq: UInt64, secrets: [SecretRequestInfo] = [],

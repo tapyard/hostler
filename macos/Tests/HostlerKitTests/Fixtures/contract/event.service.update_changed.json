@@ -1,0 +1,15 @@
+{
+  "event": {
+    "data": {
+      "available": true,
+      "checked_at_ms": 1700000000000,
+      "current": "0.0.8",
+      "enabled": true,
+      "error": null,
+      "latest": "0.0.9",
+      "revision": 3
+    },
+    "type": "service.update_changed"
+  },
+  "seq": 10
+}

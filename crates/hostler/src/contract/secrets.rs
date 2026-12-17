@@ -44,6 +44,9 @@ pub struct SecretsStatus {
     pub pending_requests: u32,
     /// `hostler.kdbx.prev-*` files kept after a conflict.
     pub preserved_files: Vec<String>,
+    /// Display paths of the databases kept by `secrets.recreate`.
+    #[serde(default)]
+    pub replaced_files: Vec<String>,
     /// P5 (spec §6.2): the last event `seq` assigned when this status was read; in a
     /// `secrets.lock_changed` event, that event's own `seq`.
     pub as_of_seq: u64,
@@ -99,12 +102,181 @@ pub struct ProofGrant {
     pub expires_at_ms: i64,
 }
 
-/// `secrets.unlock`'s answer (contract 5): a successful unlock grants its connection too.
+/// `secrets.unlock` and `secrets.recreate` both grant their connection.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct UnlockOutcome {
     pub status: SecretsStatus,
     pub grant: ProofGrant,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct RecreateRequest {
+    pub password: SecretValue,
+    pub key_file: Option<String>,
+    pub confirm: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum ExportKeyFile {
+    None,
+    Archive,
+    Separate,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct ExportRequest {
+    pub path: String,
+    pub overwrite: bool,
+    pub password: SecretValue,
+    pub key_file: ExportKeyFile,
+    pub must_change_password: bool,
+    pub projects: Vec<ExportProject>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct ExportProject {
+    pub project_id: String,
+    pub secrets: Vec<String>,
+    pub accounts: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct ExportOutcome {
+    pub path: String,
+    pub key_file_path: Option<String>,
+    pub projects: u32,
+    pub secrets: u32,
+    pub accounts: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct ImportPreviewRequest {
+    pub path: String,
+    pub password: SecretValue,
+    pub key_file: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct ImportPreview {
+    pub created_at: Option<String>,
+    pub hostler: Option<String>,
+    pub must_change_password: bool,
+    pub key_file: ArchiveKeyFile,
+    pub projects: Vec<ArchiveProject>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum ArchiveKeyFile {
+    InArchive,
+    Separate,
+    None,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct ArchiveProject {
+    pub name: String,
+    pub secrets: Vec<String>,
+    pub accounts: Vec<ArchiveAccount>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct ArchiveAccount {
+    pub name: String,
+    pub fields: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct ImportArchiveRequest {
+    pub path: String,
+    pub password: SecretValue,
+    pub key_file: Option<String>,
+    pub new_vault: Option<NewVault>,
+    pub projects: Vec<ImportProject>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct NewVault {
+    pub password: SecretValue,
+    pub key_file: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct ImportProject {
+    pub from: String,
+    pub to_project_id: String,
+    pub secrets: Vec<ImportItem>,
+    pub accounts: Vec<ImportItem>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct ImportItem {
+    pub name: String,
+    pub overwrite: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct ImportArchiveOutcome {
+    pub created_vault: bool,
+    pub stored: Vec<ImportedItem>,
+    pub overwritten: Vec<ImportedItem>,
+    pub skipped: Vec<SkippedItem>,
+    pub answered_requests: Vec<String>,
+    /// A new vault grants the connection and reports its post-creation status.
+    pub grant: Option<ProofGrant>,
+    pub status: Option<SecretsStatus>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct ImportedItem {
+    pub project_id: String,
+    pub kind: ImportKind,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct SkippedItem {
+    pub project_id: String,
+    pub kind: ImportKind,
+    pub name: String,
+    pub why: SkipReason,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum ImportKind {
+    Secret,
+    Account,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum SkipReason {
+    Exists,
+    InvalidName,
+    InvalidValue,
+    NotInArchive,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

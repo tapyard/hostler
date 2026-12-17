@@ -16,6 +16,9 @@ import Testing
         "Sources/Hostler/UI/Window/Accounts/AccountsView.swift",
         "Sources/Hostler/UI/Window/Secrets/SecretsView.swift",
         "Sources/Hostler/UI/Window/Secrets/SetValueSheet.swift",
+        "Sources/Hostler/UI/Window/Secrets/RecreateSheet.swift",
+        "Sources/Hostler/UI/Window/Secrets/ExportSheet.swift",
+        "Sources/Hostler/UI/Window/Secrets/ImportSheet.swift",
         "Sources/Hostler/UI/Window/Projects/ProjectsView.swift",
         "Sources/Hostler/UI/Window/MainWindow.swift",
     ]

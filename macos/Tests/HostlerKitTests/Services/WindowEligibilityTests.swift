@@ -9,17 +9,20 @@ import Testing
         WindowSnapshot(kind: kind, isVisible: visible, isMiniaturized: miniaturized)
     }
 
-    @Test func theMainWindowAndSettingsAreEligibleWhenVisible() {
+    @Test func userWindowsAreEligibleWhenVisible() {
         #expect(WindowEligibility.isEligible(window(.main)))
+        #expect(WindowEligibility.isEligible(window(.about)))
         #expect(WindowEligibility.isEligible(window(.settings)))
     }
 
     @Test func aMiniaturizedWindowIsEligible() {
         #expect(WindowEligibility.isEligible(window(.main, visible: false, miniaturized: true)))
+        #expect(WindowEligibility.isEligible(window(.about, visible: false, miniaturized: true)))
     }
 
     @Test func aClosedRetainedWindowIsNot() {
         #expect(!WindowEligibility.isEligible(window(.main, visible: false)))
+        #expect(!WindowEligibility.isEligible(window(.about, visible: false)))
         #expect(!WindowEligibility.isEligible(window(.settings, visible: false)))
     }
 

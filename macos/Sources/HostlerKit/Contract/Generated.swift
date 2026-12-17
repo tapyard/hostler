@@ -7,7 +7,7 @@ import Foundation
 
 /// The contract's version and frame limit (`CONTRACT_VERSION`, `MAX_FRAME_BYTES`).
 public enum Contract {
-    public static let version: UInt32 = 6
+    public static let version: UInt32 = 8
     public static let maxFrameBytes = 8388608
 }
 
@@ -95,6 +95,13 @@ public enum HostlerMethod: String, Sendable, CaseIterable {
     case machinesSnapshot = "machines.snapshot"
     case machinesRefresh = "machines.refresh"
     case machinesPower = "machines.power"
+    case machinesThresholds = "machines.thresholds"
+    case machinesMainDisk = "machines.main_disk"
+    case secretsRecreate = "secrets.recreate"
+    case secretsExport = "secrets.export"
+    case secretsImportPreview = "secrets.import_preview"
+    case secretsImportArchive = "secrets.import_archive"
+    case serviceUpdateCheck = "service.update_check"
 }
 
 /// One row of the method table (`contract/methods.rs`).
@@ -273,6 +280,20 @@ extension HostlerMethod {
             MethodSpec(method: .machinesRefresh, timeout: .milliseconds(100000), gated: false, app: true, sensitiveRequest: false, sensitiveAnswer: false)
         case .machinesPower:
             MethodSpec(method: .machinesPower, timeout: .milliseconds(45000), gated: false, app: true, sensitiveRequest: false, sensitiveAnswer: false)
+        case .machinesThresholds:
+            MethodSpec(method: .machinesThresholds, timeout: .milliseconds(5000), gated: false, app: true, sensitiveRequest: false, sensitiveAnswer: false)
+        case .machinesMainDisk:
+            MethodSpec(method: .machinesMainDisk, timeout: .milliseconds(5000), gated: false, app: true, sensitiveRequest: false, sensitiveAnswer: false)
+        case .secretsRecreate:
+            MethodSpec(method: .secretsRecreate, timeout: .milliseconds(120000), gated: false, app: true, sensitiveRequest: true, sensitiveAnswer: false)
+        case .secretsExport:
+            MethodSpec(method: .secretsExport, timeout: .milliseconds(60000), gated: true, app: true, sensitiveRequest: true, sensitiveAnswer: false)
+        case .secretsImportPreview:
+            MethodSpec(method: .secretsImportPreview, timeout: .milliseconds(60000), gated: false, app: true, sensitiveRequest: true, sensitiveAnswer: false)
+        case .secretsImportArchive:
+            MethodSpec(method: .secretsImportArchive, timeout: .milliseconds(120000), gated: false, app: true, sensitiveRequest: true, sensitiveAnswer: false)
+        case .serviceUpdateCheck:
+            MethodSpec(method: .serviceUpdateCheck, timeout: .milliseconds(30000), gated: false, app: true, sensitiveRequest: false, sensitiveAnswer: false)
         }
     }
 }
@@ -360,6 +381,13 @@ extension Request {
         case .machinesSnapshot: .machinesSnapshot
         case .machinesRefresh: .machinesRefresh
         case .machinesPower: .machinesPower
+        case .machinesThresholds: .machinesThresholds
+        case .machinesMainDisk: .machinesMainDisk
+        case .secretsRecreate: .secretsRecreate
+        case .secretsExport: .secretsExport
+        case .secretsImportPreview: .secretsImportPreview
+        case .secretsImportArchive: .secretsImportArchive
+        case .serviceUpdateCheck: .serviceUpdateCheck
         }
     }
 }
@@ -643,6 +671,41 @@ extension HostlerClient {
     /// `machines.power`, at most 45 s.
     public func machinesPower(_ params: PowerRequest) async throws(HostlerCallError) -> PowerOutcome {
         try await answer(.machinesPower(params))
+    }
+
+    /// `machines.thresholds`, at most 5 s.
+    public func machinesThresholds(_ params: ThresholdsRequest) async throws(HostlerCallError) -> MachinesSnapshot {
+        try await answer(.machinesThresholds(params))
+    }
+
+    /// `machines.main_disk`, at most 5 s.
+    public func machinesMainDisk(_ params: MainDiskRequest) async throws(HostlerCallError) -> MachinesSnapshot {
+        try await answer(.machinesMainDisk(params))
+    }
+
+    /// `secrets.recreate`, at most 120 s.
+    public func secretsRecreate(_ params: RecreateRequest) async throws(HostlerCallError) -> UnlockOutcome {
+        try await answer(.secretsRecreate(params))
+    }
+
+    /// `secrets.export`, at most 60 s. Gated: needs a live proof on the connection (`secretsProve`).
+    public func secretsExport(_ params: ExportRequest) async throws(HostlerCallError) -> ExportOutcome {
+        try await answer(.secretsExport(params))
+    }
+
+    /// `secrets.import_preview`, at most 60 s.
+    public func secretsImportPreview(_ params: ImportPreviewRequest) async throws(HostlerCallError) -> ImportPreview {
+        try await answer(.secretsImportPreview(params))
+    }
+
+    /// `secrets.import_archive`, at most 120 s.
+    public func secretsImportArchive(_ params: ImportArchiveRequest) async throws(HostlerCallError) -> ImportArchiveOutcome {
+        try await answer(.secretsImportArchive(params))
+    }
+
+    /// `service.update_check`, at most 30 s.
+    public func serviceUpdateCheck(_ params: UpdateCheckRequest) async throws(HostlerCallError) -> UpdateStatus {
+        try await answer(.serviceUpdateCheck(params))
     }
 }
 
@@ -1158,6 +1221,33 @@ public enum AlertKind: String, Codable, Sendable, CaseIterable {
     case unreachable
 }
 
+public struct AlertLimit: Codable, Sendable, Equatable {
+    public var percent: UInt8
+    public var freeBytes: UInt64?
+
+    public init(percent: UInt8, freeBytes: UInt64? = nil) {
+        self.percent = percent
+        self.freeBytes = freeBytes
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case percent
+        case freeBytes = "free_bytes"
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.percent = try container.decode(UInt8.self, forKey: .percent)
+        self.freeBytes = try container.decodeIfPresent(UInt64.self, forKey: .freeBytes)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.percent, forKey: .percent)
+        try container.encodeIfPresent(self.freeBytes, forKey: .freeBytes)
+    }
+}
+
 public struct AppState: Codable, Sendable, Equatable {
     public var appId: String
     public var versionName: String?
@@ -1197,6 +1287,71 @@ public struct AppState: Codable, Sendable, Equatable {
         try container.encode(self.versionCode, forKey: .versionCode)
         try container.encode(self.installed, forKey: .installed)
         try container.encode(self.updated, forKey: .updated)
+    }
+}
+
+public struct ArchiveAccount: Codable, Sendable, Equatable {
+    public var name: String
+    public var fields: [String]
+
+    public init(name: String, fields: [String]) {
+        self.name = name
+        self.fields = fields
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case name
+        case fields
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.name = try container.decode(String.self, forKey: .name)
+        self.fields = try container.decode([String].self, forKey: .fields)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.name, forKey: .name)
+        try container.encode(self.fields, forKey: .fields)
+    }
+}
+
+public enum ArchiveKeyFile: String, Codable, Sendable, CaseIterable {
+    case inArchive = "in_archive"
+    case separate
+    case none
+}
+
+public struct ArchiveProject: Codable, Sendable, Equatable {
+    public var name: String
+    public var secrets: [String]
+    public var accounts: [ArchiveAccount]
+
+    public init(name: String, secrets: [String], accounts: [ArchiveAccount]) {
+        self.name = name
+        self.secrets = secrets
+        self.accounts = accounts
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case name
+        case secrets
+        case accounts
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.name = try container.decode(String.self, forKey: .name)
+        self.secrets = try container.decode([String].self, forKey: .secrets)
+        self.accounts = try container.decode([ArchiveAccount].self, forKey: .accounts)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.name, forKey: .name)
+        try container.encode(self.secrets, forKey: .secrets)
+        try container.encode(self.accounts, forKey: .accounts)
     }
 }
 
@@ -2093,17 +2248,69 @@ public struct DevicesSnapshot: Codable, Sendable, Equatable {
     }
 }
 
+public enum DiskAlert: String, Codable, Sendable, CaseIterable {
+    case on
+    case off
+    case `default`
+}
+
+public struct DiskThresholds: Codable, Sendable, Equatable {
+    public var mount: String
+    public var ownThresholds: Bool
+    public var diskPercent: UInt8
+    public var diskFreeBytes: UInt64
+    public var alert: Bool?
+
+    public init(mount: String, ownThresholds: Bool = false, diskPercent: UInt8, diskFreeBytes: UInt64, alert: Bool? = nil) {
+        self.mount = mount
+        self.ownThresholds = ownThresholds
+        self.diskPercent = diskPercent
+        self.diskFreeBytes = diskFreeBytes
+        self.alert = alert
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case mount
+        case ownThresholds = "own_thresholds"
+        case diskPercent = "disk_percent"
+        case diskFreeBytes = "disk_free_bytes"
+        case alert
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.mount = try container.decode(String.self, forKey: .mount)
+        self.ownThresholds = try container.decodeIfPresent(Bool.self, forKey: .ownThresholds) ?? false
+        self.diskPercent = try container.decode(UInt8.self, forKey: .diskPercent)
+        self.diskFreeBytes = try container.decode(UInt64.self, forKey: .diskFreeBytes)
+        self.alert = try container.decodeIfPresent(Bool.self, forKey: .alert)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.mount, forKey: .mount)
+        try container.encode(self.ownThresholds, forKey: .ownThresholds)
+        try container.encode(self.diskPercent, forKey: .diskPercent)
+        try container.encode(self.diskFreeBytes, forKey: .diskFreeBytes)
+        try container.encodeIfPresent(self.alert, forKey: .alert)
+    }
+}
+
 public struct DiskUsage: Codable, Sendable, Equatable {
     public var mount: String
     public var totalBytes: UInt64
     public var freeBytes: UInt64
     public var usedPercent: UInt8
+    public var system: Bool
+    public var alerts: Bool
 
-    public init(mount: String, totalBytes: UInt64, freeBytes: UInt64, usedPercent: UInt8) {
+    public init(mount: String, totalBytes: UInt64, freeBytes: UInt64, usedPercent: UInt8, system: Bool = false, alerts: Bool = false) {
         self.mount = mount
         self.totalBytes = totalBytes
         self.freeBytes = freeBytes
         self.usedPercent = usedPercent
+        self.system = system
+        self.alerts = alerts
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -2111,6 +2318,8 @@ public struct DiskUsage: Codable, Sendable, Equatable {
         case totalBytes = "total_bytes"
         case freeBytes = "free_bytes"
         case usedPercent = "used_percent"
+        case system
+        case alerts
     }
 
     public init(from decoder: any Decoder) throws {
@@ -2119,6 +2328,8 @@ public struct DiskUsage: Codable, Sendable, Equatable {
         self.totalBytes = try container.decode(UInt64.self, forKey: .totalBytes)
         self.freeBytes = try container.decode(UInt64.self, forKey: .freeBytes)
         self.usedPercent = try container.decode(UInt8.self, forKey: .usedPercent)
+        self.system = try container.decodeIfPresent(Bool.self, forKey: .system) ?? false
+        self.alerts = try container.decodeIfPresent(Bool.self, forKey: .alerts) ?? false
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -2127,6 +2338,8 @@ public struct DiskUsage: Codable, Sendable, Equatable {
         try container.encode(self.totalBytes, forKey: .totalBytes)
         try container.encode(self.freeBytes, forKey: .freeBytes)
         try container.encode(self.usedPercent, forKey: .usedPercent)
+        try container.encode(self.system, forKey: .system)
+        try container.encode(self.alerts, forKey: .alerts)
     }
 }
 
@@ -2261,6 +2474,7 @@ public enum Event: Codable, Sendable, Equatable {
     case projectsChanged(ProjectsSnapshot)
     case accountsRequestChanged(AccountRequestInfo)
     case machinesChanged(MachinesSnapshot)
+    case serviceUpdateChanged(UpdateStatus)
     case resync(reason: ResyncReason)
 
     private enum TagKeys: String, CodingKey {
@@ -2291,6 +2505,8 @@ public enum Event: Codable, Sendable, Equatable {
             self = .accountsRequestChanged(try container.decode(AccountRequestInfo.self, forKey: .content))
         case "machines.changed":
             self = .machinesChanged(try container.decode(MachinesSnapshot.self, forKey: .content))
+        case "service.update_changed":
+            self = .serviceUpdateChanged(try container.decode(UpdateStatus.self, forKey: .content))
         case "resync":
             let payload = try container.decode(_EventResync.self, forKey: .content)
             self = .resync(reason: payload.reason)
@@ -2332,10 +2548,140 @@ public enum Event: Codable, Sendable, Equatable {
         case .machinesChanged(let value):
             try container.encode("machines.changed", forKey: .tag)
             try container.encode(value, forKey: .content)
+        case .serviceUpdateChanged(let value):
+            try container.encode("service.update_changed", forKey: .tag)
+            try container.encode(value, forKey: .content)
         case .resync(let reason):
             try container.encode("resync", forKey: .tag)
             try container.encode(_EventResync(reason: reason), forKey: .content)
         }
+    }
+}
+
+public enum ExportKeyFile: String, Codable, Sendable, CaseIterable {
+    case none
+    case archive
+    case separate
+}
+
+public struct ExportOutcome: Codable, Sendable, Equatable {
+    public var path: String
+    public var keyFilePath: String?
+    public var projects: UInt32
+    public var secrets: UInt32
+    public var accounts: UInt32
+
+    public init(path: String, keyFilePath: String? = nil, projects: UInt32, secrets: UInt32, accounts: UInt32) {
+        self.path = path
+        self.keyFilePath = keyFilePath
+        self.projects = projects
+        self.secrets = secrets
+        self.accounts = accounts
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case path
+        case keyFilePath = "key_file_path"
+        case projects
+        case secrets
+        case accounts
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.path = try container.decode(String.self, forKey: .path)
+        self.keyFilePath = try container.decodeIfPresent(String.self, forKey: .keyFilePath)
+        self.projects = try container.decode(UInt32.self, forKey: .projects)
+        self.secrets = try container.decode(UInt32.self, forKey: .secrets)
+        self.accounts = try container.decode(UInt32.self, forKey: .accounts)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.path, forKey: .path)
+        try container.encode(self.keyFilePath, forKey: .keyFilePath)
+        try container.encode(self.projects, forKey: .projects)
+        try container.encode(self.secrets, forKey: .secrets)
+        try container.encode(self.accounts, forKey: .accounts)
+    }
+}
+
+public struct ExportProject: Codable, Sendable, Equatable {
+    public var projectId: String
+    public var secrets: [String]
+    public var accounts: [String]
+
+    public init(projectId: String, secrets: [String], accounts: [String]) {
+        self.projectId = projectId
+        self.secrets = secrets
+        self.accounts = accounts
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case projectId = "project_id"
+        case secrets
+        case accounts
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.projectId = try container.decode(String.self, forKey: .projectId)
+        self.secrets = try container.decode([String].self, forKey: .secrets)
+        self.accounts = try container.decode([String].self, forKey: .accounts)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.projectId, forKey: .projectId)
+        try container.encode(self.secrets, forKey: .secrets)
+        try container.encode(self.accounts, forKey: .accounts)
+    }
+}
+
+public struct ExportRequest: Codable, Sendable, Equatable {
+    public var path: String
+    public var overwrite: Bool
+    public var password: SecretText
+    public var keyFile: ExportKeyFile
+    public var mustChangePassword: Bool
+    public var projects: [ExportProject]
+
+    public init(path: String, overwrite: Bool, password: SecretText, keyFile: ExportKeyFile, mustChangePassword: Bool, projects: [ExportProject]) {
+        self.path = path
+        self.overwrite = overwrite
+        self.password = password
+        self.keyFile = keyFile
+        self.mustChangePassword = mustChangePassword
+        self.projects = projects
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case path
+        case overwrite
+        case password
+        case keyFile = "key_file"
+        case mustChangePassword = "must_change_password"
+        case projects
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.path = try container.decode(String.self, forKey: .path)
+        self.overwrite = try container.decode(Bool.self, forKey: .overwrite)
+        self.password = try container.decode(SecretText.self, forKey: .password)
+        self.keyFile = try container.decode(ExportKeyFile.self, forKey: .keyFile)
+        self.mustChangePassword = try container.decode(Bool.self, forKey: .mustChangePassword)
+        self.projects = try container.decode([ExportProject].self, forKey: .projects)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.path, forKey: .path)
+        try container.encode(self.overwrite, forKey: .overwrite)
+        try container.encode(self.password, forKey: .password)
+        try container.encode(self.keyFile, forKey: .keyFile)
+        try container.encode(self.mustChangePassword, forKey: .mustChangePassword)
+        try container.encode(self.projects, forKey: .projects)
     }
 }
 
@@ -2950,6 +3296,100 @@ public struct HostlerError: Codable, Sendable, Equatable {
     }
 }
 
+public struct ImportArchiveOutcome: Codable, Sendable, Equatable {
+    public var createdVault: Bool
+    public var stored: [ImportedItem]
+    public var overwritten: [ImportedItem]
+    public var skipped: [SkippedItem]
+    public var answeredRequests: [String]
+    public var grant: ProofGrant?
+    public var status: SecretsStatus?
+
+    public init(createdVault: Bool, stored: [ImportedItem], overwritten: [ImportedItem], skipped: [SkippedItem], answeredRequests: [String], grant: ProofGrant? = nil, status: SecretsStatus? = nil) {
+        self.createdVault = createdVault
+        self.stored = stored
+        self.overwritten = overwritten
+        self.skipped = skipped
+        self.answeredRequests = answeredRequests
+        self.grant = grant
+        self.status = status
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case createdVault = "created_vault"
+        case stored
+        case overwritten
+        case skipped
+        case answeredRequests = "answered_requests"
+        case grant
+        case status
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.createdVault = try container.decode(Bool.self, forKey: .createdVault)
+        self.stored = try container.decode([ImportedItem].self, forKey: .stored)
+        self.overwritten = try container.decode([ImportedItem].self, forKey: .overwritten)
+        self.skipped = try container.decode([SkippedItem].self, forKey: .skipped)
+        self.answeredRequests = try container.decode([String].self, forKey: .answeredRequests)
+        self.grant = try container.decodeIfPresent(ProofGrant.self, forKey: .grant)
+        self.status = try container.decodeIfPresent(SecretsStatus.self, forKey: .status)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.createdVault, forKey: .createdVault)
+        try container.encode(self.stored, forKey: .stored)
+        try container.encode(self.overwritten, forKey: .overwritten)
+        try container.encode(self.skipped, forKey: .skipped)
+        try container.encode(self.answeredRequests, forKey: .answeredRequests)
+        try container.encode(self.grant, forKey: .grant)
+        try container.encode(self.status, forKey: .status)
+    }
+}
+
+public struct ImportArchiveRequest: Codable, Sendable, Equatable {
+    public var path: String
+    public var password: SecretText
+    public var keyFile: String?
+    public var newVault: NewVault?
+    public var projects: [ImportProject]
+
+    public init(path: String, password: SecretText, keyFile: String? = nil, newVault: NewVault? = nil, projects: [ImportProject]) {
+        self.path = path
+        self.password = password
+        self.keyFile = keyFile
+        self.newVault = newVault
+        self.projects = projects
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case path
+        case password
+        case keyFile = "key_file"
+        case newVault = "new_vault"
+        case projects
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.path = try container.decode(String.self, forKey: .path)
+        self.password = try container.decode(SecretText.self, forKey: .password)
+        self.keyFile = try container.decodeIfPresent(String.self, forKey: .keyFile)
+        self.newVault = try container.decodeIfPresent(NewVault.self, forKey: .newVault)
+        self.projects = try container.decode([ImportProject].self, forKey: .projects)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.path, forKey: .path)
+        try container.encode(self.password, forKey: .password)
+        try container.encode(self.keyFile, forKey: .keyFile)
+        try container.encode(self.newVault, forKey: .newVault)
+        try container.encode(self.projects, forKey: .projects)
+    }
+}
+
 public struct ImportEntry: Codable, Sendable, Equatable {
     public var name: String
     public var value: SecretText
@@ -2977,6 +3417,38 @@ public struct ImportEntry: Codable, Sendable, Equatable {
     }
 }
 
+public struct ImportItem: Codable, Sendable, Equatable {
+    public var name: String
+    public var overwrite: Bool
+
+    public init(name: String, overwrite: Bool) {
+        self.name = name
+        self.overwrite = overwrite
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case name
+        case overwrite
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.name = try container.decode(String.self, forKey: .name)
+        self.overwrite = try container.decode(Bool.self, forKey: .overwrite)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.name, forKey: .name)
+        try container.encode(self.overwrite, forKey: .overwrite)
+    }
+}
+
+public enum ImportKind: String, Codable, Sendable, CaseIterable {
+    case secret
+    case account
+}
+
 public struct ImportOutcome: Codable, Sendable, Equatable {
     public var stored: [String]
     public var answeredRequests: [String]
@@ -3001,6 +3473,149 @@ public struct ImportOutcome: Codable, Sendable, Equatable {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(self.stored, forKey: .stored)
         try container.encode(self.answeredRequests, forKey: .answeredRequests)
+    }
+}
+
+public struct ImportPreview: Codable, Sendable, Equatable {
+    public var createdAt: String?
+    public var hostler: String?
+    public var mustChangePassword: Bool
+    public var keyFile: ArchiveKeyFile
+    public var projects: [ArchiveProject]
+
+    public init(createdAt: String? = nil, hostler: String? = nil, mustChangePassword: Bool, keyFile: ArchiveKeyFile, projects: [ArchiveProject]) {
+        self.createdAt = createdAt
+        self.hostler = hostler
+        self.mustChangePassword = mustChangePassword
+        self.keyFile = keyFile
+        self.projects = projects
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case createdAt = "created_at"
+        case hostler
+        case mustChangePassword = "must_change_password"
+        case keyFile = "key_file"
+        case projects
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.createdAt = try container.decodeIfPresent(String.self, forKey: .createdAt)
+        self.hostler = try container.decodeIfPresent(String.self, forKey: .hostler)
+        self.mustChangePassword = try container.decode(Bool.self, forKey: .mustChangePassword)
+        self.keyFile = try container.decode(ArchiveKeyFile.self, forKey: .keyFile)
+        self.projects = try container.decode([ArchiveProject].self, forKey: .projects)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.createdAt, forKey: .createdAt)
+        try container.encode(self.hostler, forKey: .hostler)
+        try container.encode(self.mustChangePassword, forKey: .mustChangePassword)
+        try container.encode(self.keyFile, forKey: .keyFile)
+        try container.encode(self.projects, forKey: .projects)
+    }
+}
+
+public struct ImportPreviewRequest: Codable, Sendable, Equatable {
+    public var path: String
+    public var password: SecretText
+    public var keyFile: String?
+
+    public init(path: String, password: SecretText, keyFile: String? = nil) {
+        self.path = path
+        self.password = password
+        self.keyFile = keyFile
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case path
+        case password
+        case keyFile = "key_file"
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.path = try container.decode(String.self, forKey: .path)
+        self.password = try container.decode(SecretText.self, forKey: .password)
+        self.keyFile = try container.decodeIfPresent(String.self, forKey: .keyFile)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.path, forKey: .path)
+        try container.encode(self.password, forKey: .password)
+        try container.encode(self.keyFile, forKey: .keyFile)
+    }
+}
+
+public struct ImportProject: Codable, Sendable, Equatable {
+    public var from: String
+    public var toProjectId: String
+    public var secrets: [ImportItem]
+    public var accounts: [ImportItem]
+
+    public init(from: String, toProjectId: String, secrets: [ImportItem], accounts: [ImportItem]) {
+        self.from = from
+        self.toProjectId = toProjectId
+        self.secrets = secrets
+        self.accounts = accounts
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case from
+        case toProjectId = "to_project_id"
+        case secrets
+        case accounts
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.from = try container.decode(String.self, forKey: .from)
+        self.toProjectId = try container.decode(String.self, forKey: .toProjectId)
+        self.secrets = try container.decode([ImportItem].self, forKey: .secrets)
+        self.accounts = try container.decode([ImportItem].self, forKey: .accounts)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.from, forKey: .from)
+        try container.encode(self.toProjectId, forKey: .toProjectId)
+        try container.encode(self.secrets, forKey: .secrets)
+        try container.encode(self.accounts, forKey: .accounts)
+    }
+}
+
+public struct ImportedItem: Codable, Sendable, Equatable {
+    public var projectId: String
+    public var kind: ImportKind
+    public var name: String
+
+    public init(projectId: String, kind: ImportKind, name: String) {
+        self.projectId = projectId
+        self.kind = kind
+        self.name = name
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case projectId = "project_id"
+        case kind
+        case name
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.projectId = try container.decode(String.self, forKey: .projectId)
+        self.kind = try container.decode(ImportKind.self, forKey: .kind)
+        self.name = try container.decode(String.self, forKey: .name)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.projectId, forKey: .projectId)
+        try container.encode(self.kind, forKey: .kind)
+        try container.encode(self.name, forKey: .name)
     }
 }
 
@@ -3168,27 +3783,37 @@ public enum LockState: String, Codable, Sendable, CaseIterable {
 public struct MachineAlert: Codable, Sendable, Equatable {
     public var kind: AlertKind
     public var message: String
+    public var limit: AlertLimit?
+    public var mount: String?
 
-    public init(kind: AlertKind, message: String) {
+    public init(kind: AlertKind, message: String, limit: AlertLimit? = nil, mount: String? = nil) {
         self.kind = kind
         self.message = message
+        self.limit = limit
+        self.mount = mount
     }
 
     private enum CodingKeys: String, CodingKey {
         case kind
         case message
+        case limit
+        case mount
     }
 
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         self.kind = try container.decode(AlertKind.self, forKey: .kind)
         self.message = try container.decode(String.self, forKey: .message)
+        self.limit = try container.decodeIfPresent(AlertLimit.self, forKey: .limit)
+        self.mount = try container.decodeIfPresent(String.self, forKey: .mount)
     }
 
     public func encode(to encoder: any Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(self.kind, forKey: .kind)
         try container.encode(self.message, forKey: .message)
+        try container.encodeIfPresent(self.limit, forKey: .limit)
+        try container.encodeIfPresent(self.mount, forKey: .mount)
     }
 }
 
@@ -3343,6 +3968,48 @@ public enum MachineState: String, Codable, Sendable, CaseIterable {
     case offline
 }
 
+public struct MachineThresholds: Codable, Sendable, Equatable {
+    public var diskPercent: UInt8
+    public var diskFreeBytes: UInt64
+    public var memoryPercent: UInt8
+    public var cpuPercent: UInt8
+    public var disks: [DiskThresholds]
+
+    public init(diskPercent: UInt8, diskFreeBytes: UInt64, memoryPercent: UInt8, cpuPercent: UInt8, disks: [DiskThresholds] = []) {
+        self.diskPercent = diskPercent
+        self.diskFreeBytes = diskFreeBytes
+        self.memoryPercent = memoryPercent
+        self.cpuPercent = cpuPercent
+        self.disks = disks
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case diskPercent = "disk_percent"
+        case diskFreeBytes = "disk_free_bytes"
+        case memoryPercent = "memory_percent"
+        case cpuPercent = "cpu_percent"
+        case disks
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.diskPercent = try container.decode(UInt8.self, forKey: .diskPercent)
+        self.diskFreeBytes = try container.decode(UInt64.self, forKey: .diskFreeBytes)
+        self.memoryPercent = try container.decode(UInt8.self, forKey: .memoryPercent)
+        self.cpuPercent = try container.decode(UInt8.self, forKey: .cpuPercent)
+        self.disks = try container.decodeIfPresent([DiskThresholds].self, forKey: .disks) ?? []
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.diskPercent, forKey: .diskPercent)
+        try container.encode(self.diskFreeBytes, forKey: .diskFreeBytes)
+        try container.encode(self.memoryPercent, forKey: .memoryPercent)
+        try container.encode(self.cpuPercent, forKey: .cpuPercent)
+        try container.encode(self.disks, forKey: .disks)
+    }
+}
+
 public struct MachineView: Codable, Sendable, Equatable {
     public var name: String
     public var title: String?
@@ -3356,12 +4023,15 @@ public struct MachineView: Codable, Sendable, Equatable {
     public var lastProbeMs: Int64?
     public var probeError: String?
     public var metrics: MachineMetrics?
+    public var mainDisk: String?
+    public var mainDiskSetting: String?
     public var alerts: [MachineAlert]
+    public var thresholds: MachineThresholds
     public var pending: PendingPower?
     public var lastPower: PowerRecord?
     public var history: [MachineSample]
 
-    public init(name: String, title: String? = nil, group: String? = nil, host: String, os: MachineOs, alwaysOn: Bool, actions: [PowerAction], state: MachineState, lastSeenMs: Int64? = nil, lastProbeMs: Int64? = nil, probeError: String? = nil, metrics: MachineMetrics? = nil, alerts: [MachineAlert], pending: PendingPower? = nil, lastPower: PowerRecord? = nil, history: [MachineSample]) {
+    public init(name: String, title: String? = nil, group: String? = nil, host: String, os: MachineOs, alwaysOn: Bool, actions: [PowerAction], state: MachineState, lastSeenMs: Int64? = nil, lastProbeMs: Int64? = nil, probeError: String? = nil, metrics: MachineMetrics? = nil, mainDisk: String? = nil, mainDiskSetting: String? = nil, alerts: [MachineAlert], thresholds: MachineThresholds, pending: PendingPower? = nil, lastPower: PowerRecord? = nil, history: [MachineSample]) {
         self.name = name
         self.title = title
         self.group = group
@@ -3374,7 +4044,10 @@ public struct MachineView: Codable, Sendable, Equatable {
         self.lastProbeMs = lastProbeMs
         self.probeError = probeError
         self.metrics = metrics
+        self.mainDisk = mainDisk
+        self.mainDiskSetting = mainDiskSetting
         self.alerts = alerts
+        self.thresholds = thresholds
         self.pending = pending
         self.lastPower = lastPower
         self.history = history
@@ -3393,7 +4066,10 @@ public struct MachineView: Codable, Sendable, Equatable {
         case lastProbeMs = "last_probe_ms"
         case probeError = "probe_error"
         case metrics
+        case mainDisk = "main_disk"
+        case mainDiskSetting = "main_disk_setting"
         case alerts
+        case thresholds
         case pending
         case lastPower = "last_power"
         case history
@@ -3413,7 +4089,10 @@ public struct MachineView: Codable, Sendable, Equatable {
         self.lastProbeMs = try container.decodeIfPresent(Int64.self, forKey: .lastProbeMs)
         self.probeError = try container.decodeIfPresent(String.self, forKey: .probeError)
         self.metrics = try container.decodeIfPresent(MachineMetrics.self, forKey: .metrics)
+        self.mainDisk = try container.decodeIfPresent(String.self, forKey: .mainDisk)
+        self.mainDiskSetting = try container.decodeIfPresent(String.self, forKey: .mainDiskSetting)
         self.alerts = try container.decode([MachineAlert].self, forKey: .alerts)
+        self.thresholds = try container.decode(MachineThresholds.self, forKey: .thresholds)
         self.pending = try container.decodeIfPresent(PendingPower.self, forKey: .pending)
         self.lastPower = try container.decodeIfPresent(PowerRecord.self, forKey: .lastPower)
         self.history = try container.decode([MachineSample].self, forKey: .history)
@@ -3433,7 +4112,10 @@ public struct MachineView: Codable, Sendable, Equatable {
         try container.encode(self.lastProbeMs, forKey: .lastProbeMs)
         try container.encode(self.probeError, forKey: .probeError)
         try container.encode(self.metrics, forKey: .metrics)
+        try container.encode(self.mainDisk, forKey: .mainDisk)
+        try container.encode(self.mainDiskSetting, forKey: .mainDiskSetting)
         try container.encode(self.alerts, forKey: .alerts)
+        try container.encode(self.thresholds, forKey: .thresholds)
         try container.encode(self.pending, forKey: .pending)
         try container.encode(self.lastPower, forKey: .lastPower)
         try container.encode(self.history, forKey: .history)
@@ -3489,6 +4171,33 @@ public struct MachinesSnapshot: Codable, Sendable, Equatable {
         try container.encode(self.machines, forKey: .machines)
         try container.encode(self.atMs, forKey: .atMs)
         try container.encode(self.asOfSeq, forKey: .asOfSeq)
+    }
+}
+
+public struct MainDiskRequest: Codable, Sendable, Equatable {
+    public var machine: String
+    public var mount: String?
+
+    public init(machine: String, mount: String? = nil) {
+        self.machine = machine
+        self.mount = mount
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case machine
+        case mount
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.machine = try container.decode(String.self, forKey: .machine)
+        self.mount = try container.decodeIfPresent(String.self, forKey: .mount)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.machine, forKey: .machine)
+        try container.encode(self.mount, forKey: .mount)
     }
 }
 
@@ -3585,6 +4294,33 @@ public struct MaterializedSecret: Codable, Sendable, Equatable {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(self.name, forKey: .name)
         try container.encode(self.value, forKey: .value)
+    }
+}
+
+public struct NewVault: Codable, Sendable, Equatable {
+    public var password: SecretText
+    public var keyFile: String?
+
+    public init(password: SecretText, keyFile: String? = nil) {
+        self.password = password
+        self.keyFile = keyFile
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case password
+        case keyFile = "key_file"
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.password = try container.decode(SecretText.self, forKey: .password)
+        self.keyFile = try container.decodeIfPresent(String.self, forKey: .keyFile)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.password, forKey: .password)
+        try container.encode(self.keyFile, forKey: .keyFile)
     }
 }
 
@@ -4233,6 +4969,38 @@ public enum ReadingUInt8: Codable, Sendable, Equatable {
     }
 }
 
+public struct RecreateRequest: Codable, Sendable, Equatable {
+    public var password: SecretText
+    public var keyFile: String?
+    public var confirm: String
+
+    public init(password: SecretText, keyFile: String? = nil, confirm: String) {
+        self.password = password
+        self.keyFile = keyFile
+        self.confirm = confirm
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case password
+        case keyFile = "key_file"
+        case confirm
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.password = try container.decode(SecretText.self, forKey: .password)
+        self.keyFile = try container.decodeIfPresent(String.self, forKey: .keyFile)
+        self.confirm = try container.decode(String.self, forKey: .confirm)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.password, forKey: .password)
+        try container.encode(self.keyFile, forKey: .keyFile)
+        try container.encode(self.confirm, forKey: .confirm)
+    }
+}
+
 public struct ReleaseOutcome: Codable, Sendable, Equatable {
     public var parent: Claim?
     public var seizedBy: String?
@@ -4362,6 +5130,13 @@ public enum Request: Codable, Sendable, Equatable {
     case machinesSnapshot
     case machinesRefresh(machine: String?, wait: Bool)
     case machinesPower(PowerRequest)
+    case machinesThresholds(ThresholdsRequest)
+    case machinesMainDisk(MainDiskRequest)
+    case secretsRecreate(RecreateRequest)
+    case secretsExport(ExportRequest)
+    case secretsImportPreview(ImportPreviewRequest)
+    case secretsImportArchive(ImportArchiveRequest)
+    case serviceUpdateCheck(UpdateCheckRequest)
 
     private enum TagKeys: String, CodingKey {
         case tag = "method"
@@ -4565,6 +5340,20 @@ public enum Request: Codable, Sendable, Equatable {
             self = .machinesRefresh(machine: payload.machine, wait: payload.wait)
         case "machines.power":
             self = .machinesPower(try container.decode(PowerRequest.self, forKey: .content))
+        case "machines.thresholds":
+            self = .machinesThresholds(try container.decode(ThresholdsRequest.self, forKey: .content))
+        case "machines.main_disk":
+            self = .machinesMainDisk(try container.decode(MainDiskRequest.self, forKey: .content))
+        case "secrets.recreate":
+            self = .secretsRecreate(try container.decode(RecreateRequest.self, forKey: .content))
+        case "secrets.export":
+            self = .secretsExport(try container.decode(ExportRequest.self, forKey: .content))
+        case "secrets.import_preview":
+            self = .secretsImportPreview(try container.decode(ImportPreviewRequest.self, forKey: .content))
+        case "secrets.import_archive":
+            self = .secretsImportArchive(try container.decode(ImportArchiveRequest.self, forKey: .content))
+        case "service.update_check":
+            self = .serviceUpdateCheck(try container.decode(UpdateCheckRequest.self, forKey: .content))
         default:
             throw ContractCoding.unknownTag(forKey: .tag, in: container, type: "Request")
         }
@@ -4796,6 +5585,27 @@ public enum Request: Codable, Sendable, Equatable {
             try container.encode(_RequestMachinesRefresh(machine: machine, wait: wait), forKey: .content)
         case .machinesPower(let value):
             try container.encode("machines.power", forKey: .tag)
+            try container.encode(value, forKey: .content)
+        case .machinesThresholds(let value):
+            try container.encode("machines.thresholds", forKey: .tag)
+            try container.encode(value, forKey: .content)
+        case .machinesMainDisk(let value):
+            try container.encode("machines.main_disk", forKey: .tag)
+            try container.encode(value, forKey: .content)
+        case .secretsRecreate(let value):
+            try container.encode("secrets.recreate", forKey: .tag)
+            try container.encode(value, forKey: .content)
+        case .secretsExport(let value):
+            try container.encode("secrets.export", forKey: .tag)
+            try container.encode(value, forKey: .content)
+        case .secretsImportPreview(let value):
+            try container.encode("secrets.import_preview", forKey: .tag)
+            try container.encode(value, forKey: .content)
+        case .secretsImportArchive(let value):
+            try container.encode("secrets.import_archive", forKey: .tag)
+            try container.encode(value, forKey: .content)
+        case .serviceUpdateCheck(let value):
+            try container.encode("service.update_check", forKey: .tag)
             try container.encode(value, forKey: .content)
         }
     }
@@ -5279,14 +6089,16 @@ public struct SecretsStatus: Codable, Sendable, Equatable {
     public var keyFile: String?
     public var pendingRequests: UInt32
     public var preservedFiles: [String]
+    public var replacedFiles: [String]
     public var asOfSeq: UInt64
 
-    public init(state: LockState, database: String, keyFile: String? = nil, pendingRequests: UInt32, preservedFiles: [String], asOfSeq: UInt64) {
+    public init(state: LockState, database: String, keyFile: String? = nil, pendingRequests: UInt32, preservedFiles: [String], replacedFiles: [String] = [], asOfSeq: UInt64) {
         self.state = state
         self.database = database
         self.keyFile = keyFile
         self.pendingRequests = pendingRequests
         self.preservedFiles = preservedFiles
+        self.replacedFiles = replacedFiles
         self.asOfSeq = asOfSeq
     }
 
@@ -5296,6 +6108,7 @@ public struct SecretsStatus: Codable, Sendable, Equatable {
         case keyFile = "key_file"
         case pendingRequests = "pending_requests"
         case preservedFiles = "preserved_files"
+        case replacedFiles = "replaced_files"
         case asOfSeq = "as_of_seq"
     }
 
@@ -5306,6 +6119,7 @@ public struct SecretsStatus: Codable, Sendable, Equatable {
         self.keyFile = try container.decodeIfPresent(String.self, forKey: .keyFile)
         self.pendingRequests = try container.decode(UInt32.self, forKey: .pendingRequests)
         self.preservedFiles = try container.decode([String].self, forKey: .preservedFiles)
+        self.replacedFiles = try container.decodeIfPresent([String].self, forKey: .replacedFiles) ?? []
         self.asOfSeq = try container.decode(UInt64.self, forKey: .asOfSeq)
     }
 
@@ -5316,6 +6130,7 @@ public struct SecretsStatus: Codable, Sendable, Equatable {
         try container.encode(self.keyFile, forKey: .keyFile)
         try container.encode(self.pendingRequests, forKey: .pendingRequests)
         try container.encode(self.preservedFiles, forKey: .preservedFiles)
+        try container.encode(self.replacedFiles, forKey: .replacedFiles)
         try container.encode(self.asOfSeq, forKey: .asOfSeq)
     }
 }
@@ -5626,8 +6441,9 @@ public struct ServiceStatus: Codable, Sendable, Equatable {
     public var exe: String?
     public var instance: String?
     public var secretsUnlocked: Bool?
+    public var update: UpdateStatus?
 
-    public init(serviceVersion: String, contractVersion: UInt32, pid: UInt32, runningHeavy: UInt32, waitingHeavy: UInt32, bootId: String? = nil, exe: String? = nil, instance: String? = nil, secretsUnlocked: Bool? = nil) {
+    public init(serviceVersion: String, contractVersion: UInt32, pid: UInt32, runningHeavy: UInt32, waitingHeavy: UInt32, bootId: String? = nil, exe: String? = nil, instance: String? = nil, secretsUnlocked: Bool? = nil, update: UpdateStatus? = nil) {
         self.serviceVersion = serviceVersion
         self.contractVersion = contractVersion
         self.pid = pid
@@ -5637,6 +6453,7 @@ public struct ServiceStatus: Codable, Sendable, Equatable {
         self.exe = exe
         self.instance = instance
         self.secretsUnlocked = secretsUnlocked
+        self.update = update
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -5649,6 +6466,7 @@ public struct ServiceStatus: Codable, Sendable, Equatable {
         case exe
         case instance
         case secretsUnlocked = "secrets_unlocked"
+        case update
     }
 
     public init(from decoder: any Decoder) throws {
@@ -5662,6 +6480,7 @@ public struct ServiceStatus: Codable, Sendable, Equatable {
         self.exe = try container.decodeIfPresent(String.self, forKey: .exe)
         self.instance = try container.decodeIfPresent(String.self, forKey: .instance)
         self.secretsUnlocked = try container.decodeIfPresent(Bool.self, forKey: .secretsUnlocked)
+        self.update = try container.decodeIfPresent(UpdateStatus.self, forKey: .update)
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -5675,6 +6494,7 @@ public struct ServiceStatus: Codable, Sendable, Equatable {
         try container.encodeIfPresent(self.exe, forKey: .exe)
         try container.encodeIfPresent(self.instance, forKey: .instance)
         try container.encodeIfPresent(self.secretsUnlocked, forKey: .secretsUnlocked)
+        try container.encodeIfPresent(self.update, forKey: .update)
     }
 }
 
@@ -5788,6 +6608,50 @@ public struct ShutdownAccepted: Codable, Sendable, Equatable {
     public func encode(to encoder: any Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(self.stopping, forKey: .stopping)
+    }
+}
+
+public enum SkipReason: String, Codable, Sendable, CaseIterable {
+    case exists
+    case invalidName = "invalid_name"
+    case invalidValue = "invalid_value"
+    case notInArchive = "not_in_archive"
+}
+
+public struct SkippedItem: Codable, Sendable, Equatable {
+    public var projectId: String
+    public var kind: ImportKind
+    public var name: String
+    public var why: SkipReason
+
+    public init(projectId: String, kind: ImportKind, name: String, why: SkipReason) {
+        self.projectId = projectId
+        self.kind = kind
+        self.name = name
+        self.why = why
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case projectId = "project_id"
+        case kind
+        case name
+        case why
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.projectId = try container.decode(String.self, forKey: .projectId)
+        self.kind = try container.decode(ImportKind.self, forKey: .kind)
+        self.name = try container.decode(String.self, forKey: .name)
+        self.why = try container.decode(SkipReason.self, forKey: .why)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.projectId, forKey: .projectId)
+        try container.encode(self.kind, forKey: .kind)
+        try container.encode(self.name, forKey: .name)
+        try container.encode(self.why, forKey: .why)
     }
 }
 
@@ -5917,6 +6781,63 @@ public struct Telemetry: Codable, Sendable, Equatable {
         try container.encode(self.cellularData, forKey: .cellularData)
         try container.encode(self.vpn, forKey: .vpn)
         try container.encode(self.atMs, forKey: .atMs)
+    }
+}
+
+public struct ThresholdsRequest: Codable, Sendable, Equatable {
+    public var machine: String
+    public var reset: Bool
+    public var alert: DiskAlert?
+    public var cpuPercent: UInt8?
+    public var diskFreeBytes: UInt64?
+    public var diskPercent: UInt8?
+    public var memoryPercent: UInt8?
+    public var mount: String?
+
+    public init(machine: String, reset: Bool = false, alert: DiskAlert? = nil, cpuPercent: UInt8? = nil, diskFreeBytes: UInt64? = nil, diskPercent: UInt8? = nil, memoryPercent: UInt8? = nil, mount: String? = nil) {
+        self.machine = machine
+        self.reset = reset
+        self.alert = alert
+        self.cpuPercent = cpuPercent
+        self.diskFreeBytes = diskFreeBytes
+        self.diskPercent = diskPercent
+        self.memoryPercent = memoryPercent
+        self.mount = mount
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case machine
+        case reset
+        case alert
+        case cpuPercent = "cpu_percent"
+        case diskFreeBytes = "disk_free_bytes"
+        case diskPercent = "disk_percent"
+        case memoryPercent = "memory_percent"
+        case mount
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.machine = try container.decode(String.self, forKey: .machine)
+        self.reset = try container.decodeIfPresent(Bool.self, forKey: .reset) ?? false
+        self.alert = try container.decodeIfPresent(DiskAlert.self, forKey: .alert)
+        self.cpuPercent = try container.decodeIfPresent(UInt8.self, forKey: .cpuPercent)
+        self.diskFreeBytes = try container.decodeIfPresent(UInt64.self, forKey: .diskFreeBytes)
+        self.diskPercent = try container.decodeIfPresent(UInt8.self, forKey: .diskPercent)
+        self.memoryPercent = try container.decodeIfPresent(UInt8.self, forKey: .memoryPercent)
+        self.mount = try container.decodeIfPresent(String.self, forKey: .mount)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.machine, forKey: .machine)
+        try container.encode(self.reset, forKey: .reset)
+        try container.encodeIfPresent(self.alert, forKey: .alert)
+        try container.encodeIfPresent(self.cpuPercent, forKey: .cpuPercent)
+        try container.encodeIfPresent(self.diskFreeBytes, forKey: .diskFreeBytes)
+        try container.encodeIfPresent(self.diskPercent, forKey: .diskPercent)
+        try container.encodeIfPresent(self.memoryPercent, forKey: .memoryPercent)
+        try container.encodeIfPresent(self.mount, forKey: .mount)
     }
 }
 
@@ -6205,6 +7126,85 @@ public struct Unshared: Codable, Sendable, Equatable {
     public func encode(to encoder: any Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(self.unshared, forKey: .unshared)
+    }
+}
+
+public struct UpdateCheckRequest: Codable, Sendable, Equatable {
+    public var enabled: Bool?
+    public var now: Bool
+
+    public init(enabled: Bool? = nil, now: Bool = false) {
+        self.enabled = enabled
+        self.now = now
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case enabled
+        case now
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.enabled = try container.decodeIfPresent(Bool.self, forKey: .enabled)
+        self.now = try container.decodeIfPresent(Bool.self, forKey: .now) ?? false
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.enabled, forKey: .enabled)
+        try container.encode(self.now, forKey: .now)
+    }
+}
+
+public struct UpdateStatus: Codable, Sendable, Equatable {
+    public var revision: UInt64
+    public var enabled: Bool
+    public var current: String
+    public var latest: String?
+    public var available: Bool
+    public var checkedAtMs: Int64?
+    public var error: String?
+
+    public init(revision: UInt64, enabled: Bool, current: String, latest: String? = nil, available: Bool, checkedAtMs: Int64? = nil, error: String? = nil) {
+        self.revision = revision
+        self.enabled = enabled
+        self.current = current
+        self.latest = latest
+        self.available = available
+        self.checkedAtMs = checkedAtMs
+        self.error = error
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case revision
+        case enabled
+        case current
+        case latest
+        case available
+        case checkedAtMs = "checked_at_ms"
+        case error
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.revision = try container.decode(UInt64.self, forKey: .revision)
+        self.enabled = try container.decode(Bool.self, forKey: .enabled)
+        self.current = try container.decode(String.self, forKey: .current)
+        self.latest = try container.decodeIfPresent(String.self, forKey: .latest)
+        self.available = try container.decode(Bool.self, forKey: .available)
+        self.checkedAtMs = try container.decodeIfPresent(Int64.self, forKey: .checkedAtMs)
+        self.error = try container.decodeIfPresent(String.self, forKey: .error)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.revision, forKey: .revision)
+        try container.encode(self.enabled, forKey: .enabled)
+        try container.encode(self.current, forKey: .current)
+        try container.encode(self.latest, forKey: .latest)
+        try container.encode(self.available, forKey: .available)
+        try container.encode(self.checkedAtMs, forKey: .checkedAtMs)
+        try container.encode(self.error, forKey: .error)
     }
 }
 

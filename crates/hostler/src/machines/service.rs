@@ -11,11 +11,11 @@ use std::time::{Duration, SystemTime};
 use tokio::sync::Notify;
 
 use super::config::{self, Host, MachineSpec, MachinesConfig, Thresholds};
-use super::{power, probe, run};
+use super::{edit, power, probe, run};
 use crate::contract::machines::{
-    AlertKind, MachineAlert, MachineMetrics, MachineSample, MachineState, MachineView,
-    MachinesSnapshot, PendingPower, PowerAction, PowerOutcome, PowerRecord, PowerRequest,
-    PowerResult,
+    AlertKind, AlertLimit, DiskThresholds, DiskUsage, MachineAlert, MachineMetrics, MachineSample,
+    MachineState, MachineThresholds, MachineView, MachinesSnapshot, MainDiskRequest, PendingPower,
+    PowerAction, PowerOutcome, PowerRecord, PowerRequest, PowerResult, ThresholdsRequest,
 };
 use crate::contract::{ErrorCode, HostlerError};
 use crate::service::events::EventBus;
@@ -166,7 +166,8 @@ impl Entry {
                     online: true,
                     cpu_percent: metrics.cpu_percent,
                     memory_percent: metrics.memory_percent,
-                    disk_percent: metrics.fullest_disk().map(|d| d.used_percent),
+                    disk_percent: main_disk(&metrics, &self.spec.thresholds)
+                        .map(|d| d.used_percent),
                     disk_busy_percent: metrics.disk_busy_percent,
                 };
                 self.metrics = Some(metrics);
@@ -190,6 +191,8 @@ impl Entry {
                             "{} has not answered {} reads in a row",
                             self.spec.name, self.failures
                         ),
+                        mount: None,
+                        limit: None,
                     });
                 }
                 if let Some(p) = &mut self.pending
@@ -256,6 +259,7 @@ impl Entry {
     }
 
     fn view(&self) -> MachineView {
+        let t = &self.spec.thresholds;
         MachineView {
             name: self.spec.name.clone(),
             title: self.spec.title.clone(),
@@ -268,8 +272,20 @@ impl Entry {
             last_seen_ms: self.last_seen_ms,
             last_probe_ms: self.last_probe_ms,
             probe_error: self.probe_error.clone(),
-            metrics: self.metrics.clone(),
+            metrics: self.metrics.clone().map(|mut m| {
+                for d in &mut m.disks {
+                    d.alerts = t.disk_alerts(&d.mount, d.system);
+                }
+                m
+            }),
+            main_disk: self
+                .metrics
+                .as_ref()
+                .and_then(|m| main_disk(m, t))
+                .map(|d| d.mount.clone()),
+            main_disk_setting: t.main_disk.clone(),
             alerts: self.alerts.clone(),
+            thresholds: thresholds_view(t),
             pending: self.pending.as_ref().map(|p| PendingPower {
                 action: p.action,
                 since_ms: p.since_ms,
@@ -280,13 +296,24 @@ impl Entry {
     }
 }
 
+/// The disk the list and the history show: `main_disk` when the read has it, else the system
+/// disk, else the fullest.
+fn main_disk<'a>(m: &'a MachineMetrics, t: &Thresholds) -> Option<&'a DiskUsage> {
+    t.main_disk
+        .as_ref()
+        .and_then(|mount| m.disks.iter().find(|d| &d.mount == mount))
+        .or_else(|| m.disks.iter().find(|d| d.system))
+        .or_else(|| m.fullest_disk())
+}
+
 /// Alerts of one good read.
 fn alerts(m: &MachineMetrics, t: &Thresholds, cpu_high: u32) -> Vec<MachineAlert> {
     let mut out = Vec::new();
-    for d in &m.disks {
+    for d in m.disks.iter().filter(|d| t.disk_alerts(&d.mount, d.system)) {
         // Both: a big disk 95% full with 300 GB free is fine, a small one with 1 GB free at 70%
         // is too.
-        if d.used_percent >= t.disk_percent && d.free_bytes < t.disk_free_bytes {
+        let (percent, free_bytes) = t.disk(&d.mount);
+        if d.used_percent >= percent && d.free_bytes < free_bytes {
             out.push(MachineAlert {
                 kind: AlertKind::Disk,
                 message: format!(
@@ -295,6 +322,11 @@ fn alerts(m: &MachineMetrics, t: &Thresholds, cpu_high: u32) -> Vec<MachineAlert
                     d.used_percent,
                     human_bytes(d.free_bytes)
                 ),
+                mount: Some(d.mount.clone()),
+                limit: Some(AlertLimit {
+                    percent,
+                    free_bytes: Some(free_bytes),
+                }),
             });
         }
     }
@@ -307,17 +339,49 @@ fn alerts(m: &MachineMetrics, t: &Thresholds, cpu_high: u32) -> Vec<MachineAlert
                 "memory is {p}% used ({} available)",
                 human_bytes(m.memory_available_bytes.unwrap_or(0))
             ),
+            mount: None,
+            limit: Some(AlertLimit {
+                percent: t.memory_percent,
+                free_bytes: None,
+            }),
         });
     }
+    // The streak was counted against the threshold of its reads; a raised one ends it at once.
     if cpu_high >= CPU_STREAK
         && let Some(p) = m.cpu_percent
+        && p >= t.cpu_percent
     {
         out.push(MachineAlert {
             kind: AlertKind::Cpu,
             message: format!("CPU is {p}% busy for {cpu_high} reads in a row"),
+            mount: None,
+            limit: Some(AlertLimit {
+                percent: t.cpu_percent,
+                free_bytes: None,
+            }),
         });
     }
     out
+}
+
+fn thresholds_view(t: &Thresholds) -> MachineThresholds {
+    MachineThresholds {
+        disk_percent: t.disk_percent,
+        disk_free_bytes: t.disk_free_bytes,
+        memory_percent: t.memory_percent,
+        cpu_percent: t.cpu_percent,
+        disks: t
+            .disks
+            .iter()
+            .map(|d| DiskThresholds {
+                mount: d.mount.clone(),
+                alert: d.alert,
+                own_thresholds: d.own,
+                disk_percent: d.percent,
+                disk_free_bytes: d.free_bytes,
+            })
+            .collect(),
+    }
 }
 
 /// `3.4 GB`, `950 MB`: decimal units, as disks are sold.
@@ -358,6 +422,43 @@ pub struct MachinesService {
     ssh_control: OnceLock<PathBuf>,
     /// The last ssh-folder problem that was logged: logged again only when it changes.
     ssh_problem: Mutex<Option<String>>,
+    /// Held while `machines.toml` is changed: one change at a time.
+    edits: Mutex<()>,
+}
+
+fn internal(message: String) -> HostlerError {
+    HostlerError {
+        code: ErrorCode::Internal,
+        message,
+        details: serde_json::Value::Null,
+        recovery: None,
+    }
+}
+
+/// Writes `text` to `path` through a file beside it and a rename: a reader sees the old file or
+/// the new one, never half of one. The new file keeps the old one's permissions.
+fn write_replacing(path: &std::path::Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let tmp = path.with_file_name(format!(
+        ".{}.hostler-{}",
+        path.file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("machines.toml"),
+        std::process::id()
+    ));
+    let result = (|| {
+        let mut file = std::fs::File::create(&tmp)?;
+        file.write_all(text.as_bytes())?;
+        file.sync_all()?;
+        if let Ok(meta) = std::fs::metadata(path) {
+            std::fs::set_permissions(&tmp, meta.permissions())?;
+        }
+        std::fs::rename(&tmp, path)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
 }
 
 fn not_found(name: &str) -> HostlerError {
@@ -387,6 +488,7 @@ impl MachinesService {
             probes: Arc::new(tokio::sync::Semaphore::new(PARALLEL_PROBES)),
             ssh_control: OnceLock::new(),
             ssh_problem: Mutex::new(None),
+            edits: Mutex::new(()),
         });
         service.reload(false);
         service
@@ -468,7 +570,16 @@ impl MachinesService {
                         }) {
                             Some(i) => {
                                 let mut e = old.swap_remove(i);
+                                let changed = e.spec.thresholds != spec.thresholds;
                                 e.spec = spec.clone();
+                                // New thresholds apply to the last read at once, not at the
+                                // next one.
+                                if changed
+                                    && e.state == MachineState::Online
+                                    && let Some(m) = &e.metrics
+                                {
+                                    e.alerts = alerts(m, &e.spec.thresholds, e.cpu_high);
+                                }
                                 e
                             }
                             None => Entry::new(spec.clone()),
@@ -573,6 +684,81 @@ impl MachinesService {
         self.publish(&state);
         drop(state);
         self.probed.notify_waiters();
+    }
+
+    /// `machines.main_disk`: sets or clears a machine's `main_disk` in `machines.toml`, as
+    /// `set_thresholds` does. The mount need not be in the last read (a disk may be unplugged).
+    pub fn set_main_disk(&self, req: &MainDiskRequest) -> Result<MachinesSnapshot, HostlerError> {
+        self.edit_file(&req.machine, "the main disk", |text| {
+            edit::set_main_disk(text, &req.machine, req.mount.as_deref())
+        })
+    }
+
+    /// `machines.thresholds`: changes a machine's or a disk's thresholds or a disk's alert
+    /// switch in `machines.toml` (comments and layout kept), then re-reads the file; alerts
+    /// follow at once. The answer is the snapshot after that.
+    pub fn set_thresholds(
+        &self,
+        req: &ThresholdsRequest,
+    ) -> Result<MachinesSnapshot, HostlerError> {
+        self.edit_file(&req.machine, "thresholds", |text| {
+            edit::set_thresholds(text, req)
+        })
+    }
+
+    /// Applies `change` to `machines.toml` in place and re-reads it; the answer is the
+    /// snapshot after that.
+    fn edit_file(
+        &self,
+        machine: &str,
+        what: &str,
+        change: impl FnOnce(&str) -> Result<String, edit::EditError>,
+    ) -> Result<MachinesSnapshot, HostlerError> {
+        let _edit = self.edits.lock().unwrap_or_else(PoisonError::into_inner);
+        let config_error = |message: String, recovery: &str| HostlerError {
+            code: ErrorCode::ConfigInvalid,
+            message,
+            details: serde_json::json!({ "path": crate::project::display_path(&self.path) }),
+            recovery: Some(recovery.into()),
+        };
+        // A link (a dotfiles repository, say) is followed: the file it points to is changed.
+        let target = std::fs::canonicalize(&self.path).unwrap_or_else(|_| self.path.clone());
+        let text = match std::fs::read_to_string(&target) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Err(config_error(
+                    format!("there is no {}", crate::project::display_path(&self.path)),
+                    "hostler machines config --example",
+                ));
+            }
+            Err(e) => return Err(internal(format!("cannot read {}: {e}", target.display()))),
+        };
+        if let Err(e) = config::parse(&text) {
+            return Err(config_error(
+                format!("{e}; fix the file before changing {what}"),
+                "hostler machines config",
+            ));
+        }
+        let out = change(&text).map_err(|e| match e {
+            edit::EditError::UnknownMachine => not_found(machine),
+            edit::EditError::Invalid(message) => HostlerError {
+                code: ErrorCode::BadRequest,
+                message,
+                details: serde_json::json!({ "machine": machine }),
+                recovery: Some("hostler guide machines".into()),
+            },
+        })?;
+        if out != text {
+            write_replacing(&target, &out)
+                .map_err(|e| internal(format!("cannot write {}: {e}", target.display())))?;
+        }
+        // The file's stamp may not show a change made within the same tick: re-read it anyway.
+        self.lock().read_once = false;
+        self.reload(true);
+        let state = self.lock();
+        let mut snapshot = self.capture(&state);
+        snapshot.as_of_seq = self.events.current_seq();
+        Ok(snapshot)
     }
 
     /// `machines.refresh`: reads the named machine (or every machine) now; a machine being
@@ -820,7 +1006,7 @@ pub async fn probe_machine(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::contract::machines::{DiskUsage, MachineOs};
+    use crate::contract::machines::{DiskAlert, MachineOs};
     use crate::contract::wire::Event;
     use crate::service::events::TestEvents;
 
@@ -858,6 +1044,8 @@ mod tests {
                 total_bytes: 20_000_000_000,
                 free_bytes: 1_000_000_000,
                 used_percent: 95,
+                system: true,
+                alerts: false,
             }],
             ..Default::default()
         }
@@ -893,6 +1081,8 @@ mod tests {
             total_bytes: 4_000_000_000_000,
             free_bytes: 341_000_000_000,
             used_percent: 91,
+            system: true,
+            alerts: false,
         }];
         assert!(alerts(&m, &Thresholds::default(), 0).is_empty());
         m.disks[0].free_bytes = 19_000_000_000;
@@ -1054,6 +1244,203 @@ mod tests {
         assert_eq!(record.result, PowerResult::Failed);
         assert_eq!(record.message, "sudo: a password is required");
         assert!(state.entries[0].pending.is_none());
+    }
+
+    #[test]
+    fn a_raised_disk_threshold_clears_its_alert_at_once() {
+        let file = "# mine\n[[machine]]\nname = \"m\"\nhost = \"m\"  # keep\n";
+        let (dir, svc, mut rx) = service(file);
+        {
+            let mut state = svc.lock();
+            state.entries[0].apply(Ok(metrics(5, 100)), 1, 1, 60);
+            let alert = &state.entries[0].alerts[0];
+            assert_eq!(alert.mount.as_deref(), Some("/"));
+            assert_eq!(
+                alert.limit,
+                Some(AlertLimit {
+                    percent: 90,
+                    free_bytes: Some(20_000_000_000)
+                })
+            );
+        }
+        let snapshot = svc
+            .set_thresholds(&ThresholdsRequest {
+                machine: "m".into(),
+                mount: Some("/".into()),
+                alert: None,
+                disk_percent: Some(96),
+                disk_free_bytes: None,
+                memory_percent: None,
+                cpu_percent: None,
+                reset: false,
+            })
+            .unwrap();
+        let m = &snapshot.machines[0];
+        assert!(m.alerts.is_empty(), "{:?}", m.alerts);
+        assert_eq!(m.thresholds.disks[0].mount, "/");
+        assert_eq!(m.thresholds.disks[0].disk_percent, 96);
+        assert!(rx.try_recv().is_ok(), "the change is published");
+        let text = std::fs::read_to_string(dir.path().join("machines.toml")).unwrap();
+        assert_eq!(
+            text,
+            format!("{file}\n[machine.disks.\"/\"]\ndisk_percent = 96\n")
+        );
+
+        // Lowered again: the alert is back without a new read.
+        let mut req = ThresholdsRequest {
+            machine: "m".into(),
+            mount: Some("/".into()),
+            alert: None,
+            disk_percent: None,
+            disk_free_bytes: None,
+            memory_percent: None,
+            cpu_percent: None,
+            reset: true,
+        };
+        assert_eq!(
+            svc.set_thresholds(&req).unwrap().machines[0].alerts.len(),
+            1
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("machines.toml")).unwrap(),
+            file
+        );
+
+        req.machine = "nope".into();
+        assert_eq!(
+            svc.set_thresholds(&req).unwrap_err().code,
+            ErrorCode::UnknownResource
+        );
+        std::fs::write(dir.path().join("machines.toml"), "interval = 1\n").unwrap();
+        req.machine = "m".into();
+        assert_eq!(
+            svc.set_thresholds(&req).unwrap_err().code,
+            ErrorCode::ConfigInvalid
+        );
+    }
+
+    fn disk(mount: &str, used_percent: u8, system: bool) -> DiskUsage {
+        DiskUsage {
+            mount: mount.into(),
+            total_bytes: 100_000_000_000,
+            free_bytes: 1_000_000_000,
+            used_percent,
+            system,
+            alerts: false,
+        }
+    }
+
+    fn alert_req(mount: &str, alert: DiskAlert) -> ThresholdsRequest {
+        ThresholdsRequest {
+            machine: "m".into(),
+            mount: Some(mount.into()),
+            alert: Some(alert),
+            disk_percent: None,
+            disk_free_bytes: None,
+            memory_percent: None,
+            cpu_percent: None,
+            reset: false,
+        }
+    }
+
+    #[test]
+    fn only_the_system_disk_alerts_unless_switched() {
+        let (dir, svc, _rx) = service("[[machine]]\nname = \"m\"\nhost = \"m\"\n");
+        {
+            let mut state = svc.lock();
+            let mut m = metrics(1, 1);
+            m.disks = vec![disk("/", 50, true), disk("/data", 99, false)];
+            state.entries[0].apply(Ok(m), 1, 1, 60);
+            assert!(state.entries[0].alerts.is_empty(), "a full non-system disk");
+        }
+        let view = svc.snapshot().machines.remove(0);
+        let alerts: Vec<bool> = view
+            .metrics
+            .unwrap()
+            .disks
+            .iter()
+            .map(|d| d.alerts)
+            .collect();
+        assert_eq!(alerts, [true, false]);
+
+        // Switched on: it alerts at once, without a new read; the entry has no own thresholds.
+        let on = svc
+            .set_thresholds(&alert_req("/data", DiskAlert::On))
+            .unwrap();
+        let m = &on.machines[0];
+        assert_eq!(m.alerts.len(), 1);
+        assert_eq!(m.alerts[0].mount.as_deref(), Some("/data"));
+        assert_eq!(m.thresholds.disks[0].alert, Some(true));
+        assert!(!m.thresholds.disks[0].own_thresholds);
+        assert!(m.metrics.as_ref().unwrap().disks[1].alerts);
+
+        // Off on the system disk silences it whatever its thresholds.
+        std::fs::write(
+            dir.path().join("machines.toml"),
+            "[[machine]]\nname = \"m\"\nhost = \"m\"\n[machine.disks.\"/\"]\ndisk_percent = 10\n",
+        )
+        .unwrap();
+        let t = svc.set_thresholds(&alert_req("/", DiskAlert::Off)).unwrap();
+        let m = &t.machines[0];
+        assert!(m.alerts.is_empty(), "{:?}", m.alerts);
+        assert!(m.thresholds.disks[0].own_thresholds);
+        assert_eq!(m.thresholds.disks[0].alert, Some(false));
+        let t = svc
+            .set_thresholds(&alert_req("/", DiskAlert::Default))
+            .unwrap();
+        assert_eq!(t.machines[0].alerts.len(), 1);
+    }
+
+    #[test]
+    fn the_main_disk_falls_back_to_the_system_disk_then_the_fullest() {
+        let (_dir, svc, _rx) = service("[[machine]]\nname = \"m\"\nhost = \"m\"\n");
+        let read = |disks: Vec<DiskUsage>| {
+            let mut state = svc.lock();
+            let mut m = metrics(1, 1);
+            m.disks = disks;
+            state.entries[0].apply(Ok(m), 1, 1, 60);
+        };
+        read(vec![disk("/", 40, true), disk("/data", 90, false)]);
+        let view = svc.snapshot().machines.remove(0);
+        assert_eq!(view.main_disk.as_deref(), Some("/"));
+        assert_eq!(view.main_disk_setting, None);
+        assert_eq!(view.history.last().unwrap().disk_percent, Some(40));
+
+        let snap = svc
+            .set_main_disk(&MainDiskRequest {
+                machine: "m".into(),
+                mount: Some("/data".into()),
+            })
+            .unwrap();
+        assert_eq!(snap.machines[0].main_disk.as_deref(), Some("/data"));
+        read(vec![disk("/", 40, true), disk("/data", 90, false)]);
+        let view = svc.snapshot().machines.remove(0);
+        assert_eq!(view.history.last().unwrap().disk_percent, Some(90));
+
+        // Not in the read: the system disk, else the fullest.
+        let snap = svc
+            .set_main_disk(&MainDiskRequest {
+                machine: "m".into(),
+                mount: Some("/gone".into()),
+            })
+            .unwrap();
+        assert_eq!(snap.machines[0].main_disk.as_deref(), Some("/"));
+        assert_eq!(snap.machines[0].main_disk_setting.as_deref(), Some("/gone"));
+        read(vec![disk("/a", 30, false), disk("/b", 70, false)]);
+        assert_eq!(svc.snapshot().machines[0].main_disk.as_deref(), Some("/b"));
+
+        let snap = svc
+            .set_main_disk(&MainDiskRequest {
+                machine: "m".into(),
+                mount: None,
+            })
+            .unwrap();
+        assert_eq!(snap.machines[0].main_disk_setting, None);
+        let unknown = svc.set_main_disk(&MainDiskRequest {
+            machine: "x".into(),
+            mount: None,
+        });
+        assert_eq!(unknown.unwrap_err().code, ErrorCode::UnknownResource);
     }
 
     #[test]

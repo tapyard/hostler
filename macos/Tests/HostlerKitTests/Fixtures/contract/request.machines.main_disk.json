@@ -1,0 +1,8 @@
+{
+  "id": 81,
+  "method": "machines.main_disk",
+  "params": {
+    "machine": "vps1",
+    "mount": "/"
+  }
+}

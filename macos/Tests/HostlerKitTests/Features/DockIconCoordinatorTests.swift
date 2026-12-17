@@ -65,7 +65,18 @@ import Testing
     }
 
     /// R1-9: only real windows own the icon. Unlock is inline in the popover.
-    @Test func theOwnersAreTheMainWindowAndSettingsOnly() {
-        #expect(Set(DockIconCoordinator.Owner.allCases) == [.main, .settings])
+    @Test func theOwnersAreTheRealWindowsOnly() {
+        #expect(Set(DockIconCoordinator.Owner.allCases) == [.main, .settings, .about])
+    }
+
+    /// P7d R3: About keeps the icon while the main window closes, and drops it last.
+    @Test func aboutOwnsTheIconLikeTheMainWindow() {
+        let (coordinator, policy) = make()
+        coordinator.open(.about)
+        coordinator.open(.main)
+        coordinator.close(.main)
+        #expect(policy.calls == [true])
+        coordinator.close(.about)
+        #expect(policy.calls == [true, false])
     }
 }

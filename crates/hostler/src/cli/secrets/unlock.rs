@@ -21,6 +21,9 @@ use crate::service::harden::harden_value_holder;
 #[derive(Debug, Args)]
 #[command(after_help = PERSON_ONLY)]
 pub struct UnlockArgs {
+    /// Replace a forgotten database with an empty one, keeping the old file.
+    #[arg(long, conflicts_with = "no_key_file")]
+    recreate: bool,
     /// Read the master key from this key file, and remember its path for later unlocks.
     #[arg(long, value_name = "PATH", conflicts_with = "no_key_file")]
     key_file: Option<PathBuf>,
@@ -61,6 +64,42 @@ fn run(args: UnlockArgs) -> Result<ExitCode, HostlerError> {
     let forget_key_file = args.no_key_file;
 
     let status = call::<SecretsStatus>(Request::SecretsStatus)?;
+    if args.recreate {
+        if status.state == LockState::Missing {
+            return Err(errors::bad_request(
+                "there is no secrets database to replace; create one (hostler unlock)".into(),
+            ));
+        }
+        errln!(
+            "This makes a new, empty secrets database. The current one is kept as hostler.kdbx.replaced-<time> next to it; no value moves to the new one."
+        );
+        let confirm = tty.line(r#"Type "recreate" to continue:"#)?;
+        if confirm != "recreate" {
+            return Err(errors::bad_request(
+                r#"confirm must be "recreate"; nothing was changed"#.into(),
+            ));
+        }
+        let outcome: crate::contract::secrets::UnlockOutcome = call(Request::SecretsRecreate(
+            crate::contract::secrets::RecreateRequest {
+                confirm,
+                key_file,
+                password: new_password(&mut tty)?,
+            },
+        ))?;
+        let kept = outcome
+            .status
+            .replaced_files
+            .iter()
+            .find(|p| !status.replaced_files.contains(p))
+            .and_then(|p| std::path::Path::new(p).file_name())
+            .and_then(|s| s.to_str())
+            .unwrap_or("hostler.kdbx.replaced-<time>");
+        outln!(
+            "Replaced. The old database is kept as {}.",
+            sanitize_for_terminal(kept)
+        );
+        return Ok(ExitCode::SUCCESS);
+    }
     let database = sanitize_for_terminal(&status.database);
     match status.state {
         LockState::Unlocked => {
@@ -173,9 +212,13 @@ fn unregistered_service_warning() -> Option<String> {
 }
 
 /// A new database's password, typed twice; three mismatches give up.
-fn new_password(tty: &mut Tty) -> Result<SecretValue, HostlerError> {
+pub(super) fn new_password(tty: &mut Tty) -> Result<SecretValue, HostlerError> {
+    password_twice(tty, "New master password:")
+}
+
+pub(super) fn password_twice(tty: &mut Tty, prompt: &str) -> Result<SecretValue, HostlerError> {
     for attempt in 0..3 {
-        let first = tty.hidden("New master password:")?;
+        let first = tty.hidden(prompt)?;
         let repeat = tty.hidden("Repeat it:")?;
         if first == repeat {
             return Ok(first);

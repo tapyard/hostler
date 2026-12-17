@@ -52,6 +52,7 @@ $ProgressPreference='SilentlyContinue'
 'hostler-probe=1'
 $o=Get-CimInstance Win32_OperatingSystem
 "hostname=$env:COMPUTERNAME"
+"system_drive=$env:SystemDrive"
 "os_name=$($o.Caption -replace '^\S+\s+(?=Windows)','') $($o.Version)"
 "uptime=$([long]((Get-Date)-$o.LastBootUpTime).TotalSeconds)"
 "mem_total_kb=$($o.TotalVisibleMemorySize)"
@@ -113,6 +114,13 @@ pub fn parse(os: MachineOs, output: &str) -> Result<MachineMetrics, String> {
     Ok(metrics)
 }
 
+/// Marks the disk the OS runs from (R1.1); none when it was filtered out.
+fn mark_system(disks: &mut [DiskUsage], is_system: impl Fn(&str) -> bool) {
+    if let Some(d) = disks.iter_mut().find(|d| is_system(&d.mount)) {
+        d.system = true;
+    }
+}
+
 fn percent(part: u64, whole: u64) -> u8 {
     if whole == 0 {
         return 0;
@@ -156,6 +164,8 @@ fn disk(mount: &str, total: u64, free: u64, used: Option<u64>) -> DiskUsage {
         total_bytes: total,
         free_bytes: free,
         used_percent,
+        system: false,
+        alerts: false,
     }
 }
 
@@ -276,6 +286,7 @@ fn linux(body: &[&str]) -> MachineMetrics {
         m.disk_write_bps = Some(write);
     }
     m.disks = by_device.into_values().collect();
+    mark_system(&mut m.disks, |mount| mount == "/");
     m
 }
 
@@ -419,9 +430,13 @@ fn macos(body: &[&str]) -> MachineMetrics {
     }
     // The sealed system volume and the data volume share one container: the data volume is
     // the one that fills.
-    if disks.iter().any(|d| d.mount == "/System/Volumes/Data") {
+    let system = if disks.iter().any(|d| d.mount == "/System/Volumes/Data") {
         disks.retain(|d| d.mount != "/");
-    }
+        "/System/Volumes/Data"
+    } else {
+        "/"
+    };
+    mark_system(&mut disks, |mount| mount == system);
     m.disks = disks;
     if let (Some(boot), Some(now)) = (boot, now) {
         m.uptime_s = Some(now.saturating_sub(boot));
@@ -454,7 +469,7 @@ fn size_with_unit(v: &str) -> Option<u64> {
 
 fn windows(body: &[&str]) -> MachineMetrics {
     let mut m = MachineMetrics::default();
-    let (mut free_kb, mut swap_free) = (None, None);
+    let (mut free_kb, mut swap_free, mut system_drive) = (None, None, None);
     let (mut busy, mut read, mut write, mut any) = (0u8, 0u64, 0u64, false);
     for line in body {
         let Some((key, value)) = kv(line) else {
@@ -471,6 +486,7 @@ fn windows(body: &[&str]) -> MachineMetrics {
             "mem_free_kb" => free_kb = num(),
             "swap_total_kb" => m.swap_total_bytes = num().map(|v| v.saturating_mul(1024)),
             "swap_free_kb" => swap_free = num(),
+            "system_drive" => system_drive = Some(value.trim()),
             "disk_io" => {
                 let f: Vec<&str> = value.split('\t').collect();
                 if f.len() >= 3
@@ -500,6 +516,9 @@ fn windows(body: &[&str]) -> MachineMetrics {
             }
             _ => {}
         }
+    }
+    if let Some(drive) = system_drive.filter(|d| !d.is_empty()) {
+        mark_system(&mut m.disks, |mount| mount.eq_ignore_ascii_case(drive));
     }
     // Windows "free" physical memory already counts the standby list as available.
     m.memory_available_bytes = free_kb.map(|v| v.saturating_mul(1024));
@@ -540,6 +559,7 @@ mod tests {
         assert_eq!(m.cpu_percent, Some(5));
         assert_eq!(m.disks.len(), 1, "{:?}", m.disks);
         assert_eq!(m.disks[0].mount, "/");
+        assert!(m.disks[0].system);
         // As df shows it: used / (used + available).
         assert_eq!(m.disks[0].used_percent, 63);
         assert_eq!(m.disks[0].free_bytes, 3_613_240 * 1024);
@@ -556,6 +576,8 @@ mod tests {
         // data file systems.
         let mounts: Vec<&str> = m.disks.iter().map(|d| d.mount.as_str()).collect();
         assert_eq!(mounts, vec!["/", "/home", "/run/media/deck/sdcard"]);
+        let system: Vec<bool> = m.disks.iter().map(|d| d.system).collect();
+        assert_eq!(system, vec![true, false, false]);
         assert_eq!(m.disks[0].used_percent, 81);
         // 8 user + 2 nice + 9 system + 3 irq + 4 softirq of 806 jiffies.
         assert_eq!(m.cpu_percent, Some(3));
@@ -579,6 +601,8 @@ mod tests {
         // The data volume, not the sealed system one; no simulator image, no small image.
         let mounts: Vec<&str> = m.disks.iter().map(|d| d.mount.as_str()).collect();
         assert_eq!(mounts, vec!["/System/Volumes/Data", "/Volumes/External"]);
+        let system: Vec<bool> = m.disks.iter().map(|d| d.system).collect();
+        assert_eq!(system, vec![true, false]);
         assert_eq!(m.disks[0].used_percent, 90);
         assert_eq!(m.disk_read_bps, Some((85.47 * 1_048_576.0) as u64));
         assert_eq!(m.disk_busy_percent, None);
@@ -595,9 +619,52 @@ mod tests {
         assert_eq!(m.memory_percent, Some(35));
         let mounts: Vec<&str> = m.disks.iter().map(|d| d.mount.as_str()).collect();
         assert_eq!(mounts, vec!["C:", "D:", "F:", "S:"]);
+        let system: Vec<bool> = m.disks.iter().map(|d| d.system).collect();
+        assert_eq!(system, vec![true, false, false, false]);
         assert_eq!(m.disks[0].used_percent, 85);
         assert_eq!(m.disk_busy_percent, Some(1));
         assert_eq!(m.disk_write_bps, Some(130_865));
+    }
+
+    #[test]
+    fn the_system_disk_per_os() {
+        let gib = 1u64 << 30;
+        // Windows: the drive letter is compared case-insensitively; no line, no system disk.
+        let win = |system: &str| {
+            format!(
+                "{BEGIN}\n{system}fs={gib}\t1\tC:\nfs={gib}\t1\tD:\n{END}\n",
+                gib = 4 * gib
+            )
+        };
+        let marked = |os, text: &str| -> Vec<String> {
+            parse(os, text)
+                .unwrap()
+                .disks
+                .into_iter()
+                .filter(|d| d.system)
+                .map(|d| d.mount)
+                .collect()
+        };
+        assert_eq!(
+            marked(MachineOs::Windows, &win("system_drive=d:\n")),
+            ["D:"]
+        );
+        assert!(marked(MachineOs::Windows, &win("")).is_empty());
+        assert!(marked(MachineOs::Windows, &win("system_drive=\n")).is_empty());
+        // Linux whose `/` is under 1 GiB: nothing else is guessed.
+        let linux = format!(
+            "{BEGIN}\ndfT=/dev/sda1 ext4 1000 10 990 1% /\n\
+             dfT=/dev/sdb1 ext4 8000000 10 7999990 1% /data\n{END}\n"
+        );
+        let m = parse(MachineOs::Linux, &linux).unwrap();
+        assert_eq!(m.disks.len(), 1);
+        assert!(!m.disks[0].system);
+        // macOS without the data volume: `/`.
+        let mac = format!(
+            "{BEGIN}\ndf=/dev/disk1s1 8000000 10 7999990 1% /\n\
+             df=/dev/disk2s1 8000000 10 7999990 1% /Volumes/X\n{END}\n"
+        );
+        assert_eq!(marked(MachineOs::Macos, &mac), ["/"]);
     }
 
     #[test]

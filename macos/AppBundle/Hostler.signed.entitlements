@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <!-- The Developer ID build of scripts/macos.sh install (P7d R2.7). Its embedded profile
+         ("Hostler Developer ID") authorises the restricted entitlements below; the Keychain
+         item of the master password lives in the access group (R2.6). Debug builds and the
+         hosted tests stay ad hoc with Hostler.entitlements. -->
+    <!-- Off: the app reaches the service's Unix socket and runs the hostler CLI. -->
+    <key>com.apple.security.app-sandbox</key>
+    <false/>
+    <key>com.apple.application-identifier</key>
+    <string>68QJJA7HK9.io.github.tapyard.hostler.app</string>
+    <key>com.apple.developer.team-identifier</key>
+    <string>68QJJA7HK9</string>
+    <key>keychain-access-groups</key>
+    <array>
+        <string>68QJJA7HK9.io.github.tapyard.hostler.app</string>
+    </array>
+</dict>
+</plist>

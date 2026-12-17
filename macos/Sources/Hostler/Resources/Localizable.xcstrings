@@ -1,6 +1,23 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "%%": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%%"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%%"
+          }
+        }
+      }
+    },
     "%@\n%@": {
       "extractionState": "manual",
       "localizations": {
@@ -1854,6 +1871,23 @@
         }
       }
     },
+    "Alert at": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Alert at"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Предупреждать от"
+          }
+        }
+      }
+    },
     "Alerts": {
       "extractionState": "manual",
       "localizations": {
@@ -1867,6 +1901,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "Предупреждения"
+          }
+        }
+      }
+    },
+    "Alerts for %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Alerts for %@"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Предупреждения для %@"
           }
         }
       }
@@ -2109,6 +2160,23 @@
         }
       }
     },
+    "And less free than": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "And less free than"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "И свободно меньше"
+          }
+        }
+      }
+    },
     "Android": {
       "extractionState": "manual",
       "localizations": {
@@ -2245,6 +2313,23 @@
         }
       }
     },
+    "At least this full": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "At least this full"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Заполнен не меньше чем на"
+          }
+        }
+      }
+    },
     "Battery": {
       "extractionState": "manual",
       "localizations": {
@@ -2275,6 +2360,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "ЦП"
+          }
+        }
+      }
+    },
+    "CPU alert on %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "CPU alert on %@"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Предупреждение о CPU на %@"
           }
         }
       }
@@ -2343,6 +2445,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "Сотовая связь"
+          }
+        }
+      }
+    },
+    "Change Threshold…": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Change Threshold…"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Изменить порог…"
           }
         }
       }
@@ -3044,6 +3163,23 @@
         }
       }
     },
+    "Disk alert on %@: %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Disk alert on %@: %@"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Предупреждение о диске на %@: %@"
+          }
+        }
+      }
+    },
     "Disks": {
       "extractionState": "manual",
       "localizations": {
@@ -3312,6 +3448,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "Забыть запомненный файл ключа"
+          }
+        }
+      }
+    },
+    "GB": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GB"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ГБ"
           }
         }
       }
@@ -3996,6 +4149,23 @@
         }
       }
     },
+    "Locked": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Locked"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Закрыто"
+          }
+        }
+      }
+    },
     "Login": {
       "extractionState": "manual",
       "localizations": {
@@ -4064,6 +4234,40 @@
         }
       }
     },
+    "Main": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Main"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Основной"
+          }
+        }
+      }
+    },
+    "Main disk": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Main disk"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Основной диск"
+          }
+        }
+      }
+    },
     "Master password": {
       "extractionState": "manual",
       "localizations": {
@@ -4094,6 +4298,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "Память"
+          }
+        }
+      }
+    },
+    "Memory alert on %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Memory alert on %@"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Предупреждение о памяти на %@"
+          }
+        }
+      }
+    },
+    "Memory alerts when this share of it is used. Now %@ is used. The change applies to %@ and is written to machines.toml.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Memory alerts when this share of it is used. Now %@ is used. The change applies to %@ and is written to machines.toml."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Предупреждение о памяти появляется, когда занята такая её доля. Сейчас занято %@. Изменение касается %@ и записывается в machines.toml."
           }
         }
       }
@@ -4298,6 +4536,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "Захватов нет."
+          }
+        }
+      }
+    },
+    "No database": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No database"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Нет базы"
           }
         }
       }
@@ -4755,19 +5010,19 @@
         }
       }
     },
-    "No secrets database exists yet. Create one in hostler's menu bar panel.": {
+    "No secrets database exists yet. Create one in the Secrets section or the menu bar panel.": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "No secrets database exists yet. Create one in hostler's menu bar panel."
+            "value": "No secrets database exists yet. Create one in the Secrets section or the menu bar panel."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Базы секретов ещё нет. Создайте её в панели hostler в строке меню."
+            "value": "Базы секретов ещё нет. Создайте её в разделе «Секреты» или на панели в строке меню."
           }
         }
       }
@@ -5516,6 +5771,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "Итог"
+          }
+        }
+      }
+    },
+    "Percent": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Percent"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Процент"
           }
         }
       }
@@ -6336,6 +6608,23 @@
         }
       }
     },
+    "Remove this disk’s own thresholds from machines.toml": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove this disk’s own thresholds from machines.toml"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Убрать собственные пороги этого диска из machines.toml"
+          }
+        }
+      }
+    },
     "Remove…": {
       "extractionState": "manual",
       "localizations": {
@@ -6927,6 +7216,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "Секреты разблокированы"
+          }
+        }
+      }
+    },
+    "Secrets: %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Secrets: %@"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Секреты: %@"
           }
         }
       }
@@ -7594,6 +7900,40 @@
         }
       }
     },
+    "System disk": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "System disk"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Системный диск"
+          }
+        }
+      }
+    },
+    "System disk (%@)": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "System disk (%@)"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Системный диск (%@)"
+          }
+        }
+      }
+    },
     "Take %@ over": {
       "extractionState": "manual",
       "localizations": {
@@ -7743,6 +8083,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "Терминал"
+          }
+        }
+      }
+    },
+    "The CPU alerts when it is this busy for three reads in a row. Now it is %@ busy. The change applies to %@ and is written to machines.toml.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The CPU alerts when it is this busy for three reads in a row. Now it is %@ busy. The change applies to %@ and is written to machines.toml."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Предупреждение о CPU появляется, когда он так загружен три чтения подряд. Сейчас загрузка %@. Изменение касается %@ и записывается в machines.toml."
           }
         }
       }
@@ -7900,6 +8257,23 @@
         }
       }
     },
+    "The disk alerts when it is at least this full and has less free space than this. Now it is %@ full with %@ free. The change applies to this disk only and is written to machines.toml.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The disk alerts when it is at least this full and has less free space than this. Now it is %@ full with %@ free. The change applies to this disk only and is written to machines.toml."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Предупреждение о диске появляется, когда он заполнен не меньше чем на столько и свободного места на нём меньше, чем столько. Сейчас он заполнен на %@, свободно %@. Изменение касается только этого диска и записывается в machines.toml."
+          }
+        }
+      }
+    },
     "The heavy queue takes 1 to 16 tasks at once, not %lld": {
       "extractionState": "manual",
       "localizations": {
@@ -7934,6 +8308,23 @@
         }
       }
     },
+    "The machines list shows this disk. Only the system disk alerts unless you switch others on.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The machines list shows this disk. Only the system disk alerts unless you switch others on."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Этот диск показывается в списке машин. Предупреждения даёт только системный диск, если вы не включите другие."
+          }
+        }
+      }
+    },
     "The master password": {
       "extractionState": "manual",
       "localizations": {
@@ -7947,6 +8338,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "Мастер-пароль"
+          }
+        }
+      }
+    },
+    "The percent is 1–100 and the free space 0–100000 GB.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The percent is 1–100 and the free space 0–100000 GB."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Процент — от 1 до 100, свободное место — от 0 до 100000 ГБ."
           }
         }
       }
@@ -8019,19 +8427,19 @@
         }
       }
     },
-    "The secrets database is locked. Unlock it in hostler's menu bar panel.": {
+    "The secrets database is locked. Unlock it in the Secrets section or the menu bar panel.": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "The secrets database is locked. Unlock it in hostler's menu bar panel."
+            "value": "The secrets database is locked. Unlock it in the Secrets section or the menu bar panel."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "База секретов заблокирована. Разблокируйте её в панели hostler в строке меню."
+            "value": "База секретов заблокирована. Разблокируйте её в разделе «Секреты» или на панели в строке меню."
           }
         }
       }
@@ -8410,19 +8818,19 @@
         }
       }
     },
-    "Unlock it in hostler's menu bar panel.": {
+    "Unlock it in the Secrets section or the menu bar panel.": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Unlock it in hostler's menu bar panel."
+            "value": "Unlock it in the Secrets section or the menu bar panel."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Разблокируйте её в панели hostler в строке меню."
+            "value": "Разблокируйте её в разделе «Секреты» или на панели в строке меню."
           }
         }
       }
@@ -8457,6 +8865,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "Разблокировать базу секретов"
+          }
+        }
+      }
+    },
+    "Unlocked": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unlocked"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Открыто"
           }
         }
       }
@@ -8559,6 +8984,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "Аптайм"
+          }
+        }
+      }
+    },
+    "Use the Machine’s Thresholds": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use the Machine’s Thresholds"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Как у всего компьютера"
           }
         }
       }
@@ -8699,6 +9141,23 @@
         }
       }
     },
+    "When this alert fires — hostler machines threshold %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "When this alert fires — hostler machines threshold %@"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Когда срабатывает это предупреждение — hostler machines threshold %@"
+          }
+        }
+      }
+    },
     "Wi-Fi": {
       "extractionState": "manual",
       "localizations": {
@@ -8712,6 +9171,57 @@
           "stringUnit": {
             "state": "translated",
             "value": "Wi-Fi"
+          }
+        }
+      }
+    },
+    "With these values the alert goes away.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "With these values the alert goes away."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "С такими значениями предупреждение исчезнет."
+          }
+        }
+      }
+    },
+    "With these values the last read still alerts.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "With these values the last read still alerts."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "С такими значениями последнее чтение всё ещё даёт предупреждение."
+          }
+        }
+      }
+    },
+    "With these values the last read still alerts; at %@ it would not.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "With these values the last read still alerts; at %@ it would not."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "С такими значениями последнее чтение всё ещё даёт предупреждение; при %@ его бы не было."
           }
         }
       }
@@ -9171,6 +9681,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "диск"
+          }
+        }
+      }
+    },
+    "disk.badge.system": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "System"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Системный"
           }
         }
       }

@@ -17,6 +17,7 @@ public enum SnapshotKind: String, CaseIterable, Sendable, Hashable {
 /// Everything the app knows from the service. A value: `ResyncMachine` produces new ones.
 public struct StoreModel: Equatable, Sendable {
     public var service: ServiceStatus?
+    public var update: UpdateStatus?
     public var queue: QueueSnapshot?
     public var claims: ClaimsSnapshot?
     public var secrets: SecretsStatus?
@@ -97,6 +98,7 @@ enum HoldKey: Hashable {
     case accountRequest(String)
     case record(UInt64)
     case resync
+    case update
 
     init(_ held: HeldEvent) {
         switch held.event {
@@ -109,6 +111,7 @@ enum HoldKey: Hashable {
         case .secretsRequestChanged(let info): self = .secretRequest(info.id)
         case .accountsRequestChanged(let info): self = .accountRequest(info.id)
         case .claimsSeized, .devicesInstalled: self = .record(held.seq)
+        case .serviceUpdateChanged: self = .update
         case .resync: self = .resync
         }
     }
@@ -193,6 +196,7 @@ public enum Resync {
     public static func cutover(_ model: StoreModel, reads: ResyncReads, held: [HeldEvent]) -> StoreModel {
         var next = model
         next.service = reads.service
+        next.update = reads.service.update
         next.queue = reads.overview.heavy
         next.claims = reads.overview.claims
         next.secrets = reads.overview.secrets
@@ -227,6 +231,9 @@ public enum Resync {
     @discardableResult
     public static func apply(_ event: Event, seq: UInt64, to model: inout StoreModel) -> Bool {
         switch event {
+        case .serviceUpdateChanged(let status):
+            if let current = model.update, status.revision <= current.revision { return false }
+            model.update = status
         case .queueChanged(let snapshot):
             guard newer(seq, than: .queue, in: model) else { return false }
             model.queue = snapshot

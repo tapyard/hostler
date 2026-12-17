@@ -7,6 +7,7 @@ pub mod lifecycle;
 pub mod lock;
 pub mod manager;
 pub mod server;
+pub mod updates;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -194,8 +195,12 @@ async fn serve_locked(paths: &Paths) -> anyhow::Result<()> {
     if let Some(dir) = &paths.ssh_control {
         machines.share_ssh_connections(dir.clone());
     }
+    let updates = Arc::new(updates::UpdateChecker::new(
+        Store::open(&paths.db)?,
+        events.clone(),
+    ));
     server::serve(
-        listener, engine, claims, secrets, devices, machines, events, shutdown,
+        listener, engine, claims, secrets, devices, machines, updates, events, shutdown,
     )
     .await
 }

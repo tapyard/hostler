@@ -69,6 +69,8 @@ struct Fake {
     log: PathBuf,
     /// The service's watch reads (10 s), shortened for `--wait` tests.
     watch_ms: Option<&'static str>,
+    /// What every probe answers, from `src/machines/fixtures`.
+    fixture: &'static str,
 }
 
 impl Fake {
@@ -86,12 +88,14 @@ impl Fake {
             home,
             log,
             watch_ms: None,
+            fixture: "linux-vps.out",
         }
     }
 
     fn run(&self, args: &[&str]) -> Output {
-        let fixture =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("src/machines/fixtures/linux-vps.out");
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src/machines/fixtures")
+            .join(self.fixture);
         let mut command = self.home.hostler();
         if let Some(ms) = self.watch_ms {
             command.env("HOSTLER_TEST_MACHINES_WATCH_MS", ms);
@@ -321,4 +325,189 @@ fn wait_ends_with_the_actions_result() {
         "{}",
         stderr(&failed)
     );
+}
+
+#[test]
+fn a_raised_threshold_clears_the_alert_and_keeps_the_file() {
+    let config = "interval = 3600\n\n# the servers\n[[machine]]\nname = \"vps\"\nhost = \"vps\"\nthresholds = { disk_percent = 60 }  # small\n";
+    let fake = Fake::new(Some(config));
+    let read = fake.json(&["refresh", "vps"]);
+    let alerts = &machine(&read["data"], "vps")["alerts"];
+    assert_eq!(alerts[0]["kind"], "disk", "{read}");
+    assert_eq!(alerts[0]["mount"], "/");
+    assert_eq!(alerts[0]["limit"]["percent"], 60);
+    assert_eq!(alerts[0]["limit"]["free_bytes"], 20_000_000_000u64);
+
+    // One disk's own threshold: the alert goes without a new read.
+    let set = fake.json(&["threshold", "vps", "--disk", "/", "--disk-percent", "70"]);
+    assert_eq!(set["ok"], true, "{set}");
+    assert_eq!(set["data"]["alerts"], serde_json::json!([]), "{set}");
+    assert_eq!(set["data"]["thresholds"]["disk_percent"], 60);
+    assert_eq!(set["data"]["thresholds"]["disks"][0]["mount"], "/");
+    assert_eq!(set["data"]["thresholds"]["disks"][0]["disk_percent"], 70);
+    let file = std::fs::read_to_string(fake.home.home.join("machines.toml")).unwrap();
+    assert_eq!(
+        file,
+        format!("{config}\n[machine.disks.\"/\"]\ndisk_percent = 70\n")
+    );
+    let listed = fake.json(&["list"]);
+    assert_eq!(
+        machine(&listed["data"], "vps")["alerts"],
+        serde_json::json!([])
+    );
+
+    // The human form names the limits; reset brings the alert back.
+    let out = fake.run(&["threshold", "vps", "--disk", "/", "--reset"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let text = stdout(&out);
+    assert!(
+        text.contains("limits   disk 60% full and under 20.0 GB free"),
+        "{text}"
+    );
+    assert!(text.contains("alert    / is 63% full"), "{text}");
+    assert_eq!(
+        std::fs::read_to_string(fake.home.home.join("machines.toml")).unwrap(),
+        config
+    );
+
+    // The machine's own thresholds; refusals.
+    let set = fake.json(&[
+        "threshold",
+        "vps",
+        "--disk-percent",
+        "95",
+        "--memory-percent",
+        "99",
+    ]);
+    assert_eq!(set["data"]["thresholds"]["memory_percent"], 99, "{set}");
+    let file = std::fs::read_to_string(fake.home.home.join("machines.toml")).unwrap();
+    assert!(
+        file.contains("thresholds = { disk_percent = 95, memory_percent = 99 }  # small"),
+        "{file}"
+    );
+    let refused = fake.json(&["threshold", "nope", "--cpu-percent", "90"]);
+    assert_eq!(refused["error"]["code"], "unknown_resource", "{refused}");
+    let refused = fake.json(&["threshold", "vps", "--disk", "/", "--cpu-percent", "90"]);
+    assert_eq!(refused["error"]["code"], "bad_request", "{refused}");
+    let refused = fake.run(&["threshold", "vps", "--disk-percent", "0"]);
+    assert!(!refused.status.success());
+
+    // A mount the last read did not see: written, with a note.
+    let out = fake.run(&[
+        "threshold",
+        "vps",
+        "--disk",
+        "/mnt/usb",
+        "--disk-percent",
+        "99",
+    ]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("had no disk /mnt/usb at its last read (it had /)"),
+        "{}",
+        stderr(&out)
+    );
+}
+
+#[test]
+fn disk_alert_switches_and_the_main_disk() {
+    // The handheld's read: `/` (system, 81% used), `/home` (77%), the SD card (61%).
+    let config = "interval = 3600\n[[machine]]\nname = \"deck\"  # the handheld\nhost = \"deck\"\n\
+                  thresholds = { disk_percent = 50, disk_free_gb = 1000 }\n\
+                  [[machine]]\nname = \"here\"\nhost = \"local\"\n";
+    let mut fake = Fake::new(Some(config));
+    fake.fixture = "linux-handheld.out";
+    let read = fake.json(&["refresh"]);
+    let deck = machine(&read["data"], "deck");
+    // Every disk is over the thresholds; only the system disk alerts.
+    let mounts: Vec<&Value> = deck["alerts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| &a["mount"])
+        .collect();
+    assert_eq!(mounts, [&Value::from("/")], "{deck}");
+    assert_eq!(deck["main_disk"], "/");
+    assert_eq!(deck["metrics"]["disks"][0]["system"], true);
+    assert_eq!(deck["metrics"]["disks"][0]["alerts"], true);
+    assert_eq!(deck["metrics"]["disks"][1]["alerts"], false);
+    if cfg!(target_os = "macos") {
+        let here = machine(&read["data"], "here");
+        assert_eq!(here["main_disk"], "/System/Volumes/Data", "{here}");
+    }
+
+    // Switched on: it alerts at once, and the file keeps its comment.
+    let out = fake.run(&["alerts", "deck", "/home", "on"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(
+        stdout(&out).lines().next(),
+        Some("deck: disk /home alerts on")
+    );
+    let file = std::fs::read_to_string(fake.home.home.join("machines.toml")).unwrap();
+    assert!(file.contains("name = \"deck\"  # the handheld"), "{file}");
+    assert!(
+        file.contains("[machine.disks.\"/home\"]\nalert = true\n"),
+        "{file}"
+    );
+    let set = fake.json(&["alerts", "deck", "/", "off"]);
+    assert_eq!(set["ok"], true, "{set}");
+    let mounts: Vec<&Value> = set["data"]["alerts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| &a["mount"])
+        .collect();
+    assert_eq!(mounts, [&Value::from("/home")], "{set}");
+    assert_eq!(set["data"]["thresholds"]["disks"][0]["alert"], false);
+    assert_eq!(
+        set["data"]["thresholds"]["disks"][0]["own_thresholds"],
+        false
+    );
+    let show = stdout(&fake.run(&["show", "deck"]));
+    assert!(
+        show.contains(" / 81% used, ") && show.contains(" · system · main · alerts off\n"),
+        "{show}"
+    );
+    assert!(
+        show.contains(" /home 77% used, ") && show.contains("GB · alerts on\n"),
+        "{show}"
+    );
+    assert!(
+        !show.contains("limit    /"),
+        "an alert-only entry is no threshold: {show}"
+    );
+    let out = fake.run(&["alerts", "deck", "/", "default"]);
+    assert_eq!(
+        stdout(&out).lines().next(),
+        Some("deck: disk / alerts back to the default (on for the system disk only)")
+    );
+    let out = fake.run(&["alerts", "deck", "/mnt/usb", "on"]);
+    assert!(
+        stderr(&out).contains("had no disk /mnt/usb at its last read"),
+        "{}",
+        stderr(&out)
+    );
+    let refused = fake.json(&["alerts", "nope", "/", "on"]);
+    assert_eq!(refused["error"]["code"], "unknown_resource", "{refused}");
+    assert!(!fake.run(&["alerts", "deck", "/", "maybe"]).status.success());
+
+    // The main disk: the list shows it; without a mount, the system disk again.
+    let out = fake.run(&["main-disk", "deck", "/home"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(stdout(&out).trim_end(), "deck: the main disk is /home");
+    let list = stdout(&fake.run(&["list"]));
+    assert!(list.contains("77% /home ("), "{list}");
+    let set = fake.json(&["main-disk", "deck", "/gone"]);
+    assert_eq!(set["data"]["main_disk"], "/", "{set}");
+    assert_eq!(set["data"]["main_disk_setting"], "/gone");
+    let out = fake.run(&["main-disk", "deck"]);
+    assert_eq!(
+        stdout(&out).trim_end(),
+        "deck: the main disk is the system disk again"
+    );
+    let file = std::fs::read_to_string(fake.home.home.join("machines.toml")).unwrap();
+    assert!(!file.contains("main_disk"), "{file}");
+    assert!(stdout(&fake.run(&["list"])).contains("81% / ("));
+    let refused = fake.json(&["main-disk", "nope"]);
+    assert_eq!(refused["error"]["code"], "unknown_resource", "{refused}");
 }
