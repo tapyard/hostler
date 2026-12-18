@@ -1,0 +1,45 @@
+{
+  "success": true,
+  "data": {
+    "claims": [
+      {
+        "deviceKey": "local:android:none:emulator-5554",
+        "classification": "live",
+        "device": {
+          "id": "emulator-5554",
+          "kind": "emulator",
+          "target": "mobile",
+          "name": "Pixel 9 Pro API 37",
+          "platform": "android"
+        },
+        "owner": {
+          "session": "p8-f1a",
+          "workspace": "/Users/dev/work/app",
+          "stateDir": "/Users/dev/state/ad/android-Pixel_9_Pro_API_37",
+          "pid": 44444,
+          "startTime": "posix:1797600000000"
+        }
+      }
+    ],
+    "hiddenStaleClaims": 0,
+    "devices": [
+      {
+        "deviceKey": "local:android:none:emulator-5554",
+        "device": {
+          "id": "emulator-5554",
+          "kind": "emulator",
+          "target": "mobile",
+          "name": "Pixel 9 Pro API 37",
+          "platform": "android"
+        },
+        "acquirable": false,
+        "blockedBy": "live-owner",
+        "owner": {
+          "session": "p8-f1a",
+          "workspace": "/Users/dev/work/app",
+          "stateDir": "/Users/dev/state/ad/android-Pixel_9_Pro_API_37"
+        }
+      }
+    ]
+  }
+}

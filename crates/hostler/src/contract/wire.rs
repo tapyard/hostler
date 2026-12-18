@@ -14,12 +14,17 @@ use super::accounts::{
 };
 use super::claims::{
     ClaimRelease, ClaimRequest, ClaimStarted, ClaimsSnapshot, ResourceId, SeizeBegin, SeizeCommit,
-    SeizeProgress, SeizureRecord, WorkspaceResolve,
+    SeizeProgress, SeizureRecord, WorkspaceForget, WorkspaceLookupQuery, WorkspacePrune,
+    WorkspaceResolve,
 };
 use super::devices::{DevicesSnapshot, InstallEvent, ToolPathsSet};
 use super::heavy::{HeavyAcquire, HeavyRelease, HeavyStarted, HistoryQuery, QueueSnapshot};
 use super::machines::{MachinesSnapshot, MainDiskRequest, PowerRequest, ThresholdsRequest};
 use super::projects::ProjectsSnapshot;
+use super::ranges::{
+    RangePoolDefine, RangePoolSet, RangesEnsure, RangesImport, RangesImportUndo, RangesReassign,
+    RangesShow,
+};
 use super::secrets::{
     DeclaredSecret, Decline, ExportRequest, ImportArchiveRequest, ImportPreviewRequest,
     Materialize, ProjectRef, Prove, RecreateRequest, SecretImport, SecretRequest,
@@ -175,15 +180,20 @@ pub enum Request {
     #[serde(rename = "account.materialize")]
     AccountMaterialize(AccountMaterialize),
     /// Answers `DevicesSnapshot`; unregistered virtual devices and unidentified transports only
-    /// with `all`.
+    /// with `all`. `workspace_id` (P8a): the caller's workspace from `workspace.lookup`; with it
+    /// each device carries its `standing`, without it none does.
     #[serde(rename = "devices.list")]
-    DevicesList { all: bool },
+    DevicesList {
+        all: bool,
+        workspace_id: Option<String>,
+    },
     /// Answers `DeviceDetail`. `fresh_sessions`: wait up to 6 s for a sessions read that started
-    /// after the call (L49, P2-15).
+    /// after the call (L49, P2-15). `workspace_id` as in `devices.list`.
     #[serde(rename = "devices.show")]
     DevicesShow {
         device: String,
         fresh_sessions: bool,
+        workspace_id: Option<String>,
     },
     /// Answers `DeviceInfo` of a registered device, with its transport fresh.
     #[serde(rename = "devices.resolve")]
@@ -309,6 +319,40 @@ pub enum Request {
     SecretsImportArchive(ImportArchiveRequest),
     #[serde(rename = "service.update_check")]
     ServiceUpdateCheck(UpdateCheckRequest),
+    // ---- P8a (contract 9): workspaces and ranges ----
+    /// Answers `WorkspaceLookup`; writes nothing.
+    #[serde(rename = "workspace.lookup")]
+    WorkspaceLookup(WorkspaceLookupQuery),
+    /// Answers `WorkspaceForgotten`. Person-only for a present or unreadable path.
+    #[serde(rename = "workspace.forget")]
+    WorkspaceForget(WorkspaceForget),
+    /// Answers `WorkspacePruneOutcome`.
+    #[serde(rename = "workspace.prune")]
+    WorkspacePrune(WorkspacePrune),
+    /// Answers `RangesView`; a read.
+    #[serde(rename = "ranges.show")]
+    RangesShow(RangesShow),
+    /// Answers `RangesView`.
+    #[serde(rename = "ranges.ensure")]
+    RangesEnsure(RangesEnsure),
+    /// Answers `Vec<RangeAllocation>`: every allocation, with workspace id and path.
+    #[serde(rename = "ranges.list")]
+    RangesList,
+    /// Answers `RangeReassignOutcome`.
+    #[serde(rename = "ranges.reassign")]
+    RangesReassign(RangesReassign),
+    /// Person-only. Answers `RangePoolOutcome`.
+    #[serde(rename = "ranges.pool_define")]
+    RangesPoolDefine(RangePoolDefine),
+    /// Person-only. Answers `RangePoolOutcome`.
+    #[serde(rename = "ranges.pool_set")]
+    RangesPoolSet(RangePoolSet),
+    /// Person-only. Answers `RangeImportRecord`.
+    #[serde(rename = "ranges.import")]
+    RangesImport(RangesImport),
+    /// Person-only. Answers `RangeImportRecord`.
+    #[serde(rename = "ranges.import_undo")]
+    RangesImportUndo(RangesImportUndo),
 }
 
 /// `requests.snapshot`'s answer: every pending secret and account request (spec §6.2).
@@ -605,7 +649,115 @@ pub(crate) mod tests {
         all.extend(claims_requests());
         all.extend(device_requests());
         all.extend(p5_requests());
+        all.extend(p8_requests());
         all
+    }
+
+    /// P8a: workspaces and ranges, in `Request`'s order.
+    pub(crate) fn p8_requests() -> Vec<Request> {
+        use crate::contract::claims::{WorkspaceForget, WorkspaceLookupQuery, WorkspacePrune};
+        use crate::contract::ranges::{self, fixtures as rf};
+
+        vec![
+            Request::WorkspaceLookup(WorkspaceLookupQuery {
+                project: project(),
+                root: "/work/app".into(),
+            }),
+            Request::WorkspaceForget(WorkspaceForget {
+                target: "/work/gone".into(),
+                expect_id: "ws-2".into(),
+                drop_reservations: true,
+                person: false,
+            }),
+            Request::WorkspacePrune(WorkspacePrune {
+                project: project(),
+                dry_run: true,
+            }),
+            Request::RangesShow(ranges::RangesShow {
+                workspace_id: Some("ws-1".into()),
+                declared: vec![rf::metro_decl(), rf::phones_decl()],
+            }),
+            Request::RangesEnsure(ranges::RangesEnsure {
+                workspace_id: "ws-1".into(),
+                path: "/work/app".into(),
+                declared: vec![rf::metro_decl()],
+            }),
+            Request::RangesList,
+            Request::RangesReassign(ranges::RangesReassign {
+                workspace_id: "ws-1".into(),
+                path: "/work/app".into(),
+                // H1a-1: the checkout's declaration, here with a third slot added.
+                range: ranges::RangeDecl {
+                    slots: vec!["app".into(), "admin".into(), "docs".into()],
+                    ..rf::metro_decl()
+                },
+            }),
+            Request::RangesPoolDefine(ranges::RangePoolDefine {
+                definition: rf::block_definition(),
+                evict: vec!["/work/old".into()],
+                person: true,
+            }),
+            Request::RangesPoolSet(ranges::RangePoolSet {
+                name: ranges::PORTS_POOL.into(),
+                from: "12100".into(),
+                to: "12999".into(),
+                evict: Vec::new(),
+                person: true,
+            }),
+            Request::RangesImport(ranges::RangesImport {
+                manifest: rf::manifest(),
+                person: true,
+            }),
+            Request::RangesImportUndo(ranges::RangesImportUndo {
+                import_id: "imp-1".into(),
+                person: true,
+            }),
+        ]
+    }
+
+    #[test]
+    fn p8_requests_round_trip() {
+        let methods = [
+            "workspace.lookup",
+            "workspace.forget",
+            "workspace.prune",
+            "ranges.show",
+            "ranges.ensure",
+            "ranges.list",
+            "ranges.reassign",
+            "ranges.pool_define",
+            "ranges.pool_set",
+            "ranges.import",
+            "ranges.import_undo",
+        ];
+        let requests = p8_requests();
+        assert_eq!(requests.len(), methods.len());
+        for (request, method) in requests.into_iter().zip(methods) {
+            let value = serde_json::to_value(&request).unwrap();
+            assert_eq!(value["method"], method);
+            assert!(!sensitive_request(method), "{method}");
+            assert!(!sensitive_answer(method), "{method}");
+            let back: Request = serde_json::from_value(value).unwrap();
+            assert_eq!(back, request, "{method}");
+        }
+        assert_eq!(
+            serde_json::to_value(Request::RangesList).unwrap(),
+            json!({"method": "ranges.list"})
+        );
+        // The person-only methods carry `person` in their params.
+        for request in p8_requests() {
+            let value = serde_json::to_value(&request).unwrap();
+            let method = value["method"].as_str().unwrap().to_owned();
+            let person = matches!(
+                method.as_str(),
+                "workspace.forget"
+                    | "ranges.pool_define"
+                    | "ranges.pool_set"
+                    | "ranges.import"
+                    | "ranges.import_undo"
+            );
+            assert_eq!(value["params"].get("person").is_some(), person, "{method}");
+        }
     }
 
     fn heavy_requests() -> Vec<Request> {
@@ -1333,6 +1485,7 @@ pub(crate) mod tests {
             }),
             Event::ClaimsChanged(claims::fixtures::snapshot()),
             Event::ClaimsSeized(claims::fixtures::seizure()),
+            // P8a: a broadcast carries no standing.
             Event::DevicesChanged(Box::new(devices::fixtures::snapshot())),
             Event::DevicesInstalled(Box::new(devices::fixtures::install_event())),
             Event::ProjectsChanged(Box::new(projects::fixtures::snapshot())),
@@ -1626,10 +1779,14 @@ pub(crate) mod tests {
         use crate::contract::devices::fixtures;
 
         vec![
-            Request::DevicesList { all: true },
+            Request::DevicesList {
+                all: true,
+                workspace_id: Some("ws-1".into()),
+            },
             Request::DevicesShow {
                 device: "pixel-9".into(),
                 fresh_sessions: true,
+                workspace_id: Some("ws-1".into()),
             },
             Request::DevicesResolve {
                 device: "emulator-5554".into(),
@@ -1728,17 +1885,40 @@ pub(crate) mod tests {
             value["data"],
             serde_json::to_value(fixtures::snapshot()).unwrap()
         );
+        // P8a H1a-8: no broadcast device and no bare `DeviceInfo` carries a `standing` key at
+        // all; only a list or show for a validated workspace does.
+        let value =
+            serde_json::to_value(Event::DevicesChanged(Box::new(fixtures::snapshot()))).unwrap();
+        let devices = value["data"]["devices"].as_array().unwrap();
+        assert!(!devices.is_empty());
+        for device in devices {
+            let device = device.as_object().unwrap();
+            assert!(!device.contains_key("standing"), "{device:?}");
+            assert_eq!(device["endpoints"], json!(["192.0.2.10:5555"]));
+            assert_eq!(device["manufacturer"], "Google");
+        }
+        let bare = serde_json::to_value(fixtures::info()).unwrap();
+        assert!(!bare.as_object().unwrap().contains_key("standing"));
+        let answer = serde_json::to_value(fixtures::snapshot_for_workspace()).unwrap();
+        assert_eq!(answer["devices"][0]["standing"]["state"], "mine");
     }
 
     #[test]
     fn devices_list_frame_matches_wire_shape() {
         let frame = ClientFrame {
             id: 7,
-            request: Request::DevicesList { all: false },
+            request: Request::DevicesList {
+                all: false,
+                workspace_id: None,
+            },
         };
         assert_eq!(
             serde_json::to_value(&frame).unwrap(),
-            json!({ "id": 7, "method": "devices.list", "params": { "all": false } })
+            json!({
+                "id": 7,
+                "method": "devices.list",
+                "params": { "all": false, "workspace_id": null }
+            })
         );
         let boot = ClientFrame {
             id: 8,

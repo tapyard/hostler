@@ -23,7 +23,12 @@ use hostler::service::manager::{Registrar, RegistrationState};
 use serde_json::{Value, json};
 
 const OLDER_CONTRACT: [(&str, &str); 1] = [("HOSTLER_TEST_CONTRACT_VERSION", "3")];
-const NEWER_CONTRACT: [(&str, &str); 1] = [("HOSTLER_TEST_CONTRACT_VERSION", "9")];
+/// A contract one newer than this build's (P8a, R5 P5-1): derived from `CONTRACT_VERSION`, never
+/// a literal, so a contract bump changes no test.
+static NEWER_VERSION: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| (hostler::contract::CONTRACT_VERSION + 1).to_string());
+static NEWER_CONTRACT: std::sync::LazyLock<[(&str, &str); 1]> =
+    std::sync::LazyLock::new(|| [("HOSTLER_TEST_CONTRACT_VERSION", NEWER_VERSION.as_str())]);
 const OLDER_BINARY: [(&str, &str); 1] = [("HOSTLER_TEST_SERVICE_VERSION", "0.0.1")];
 const NEWER_BINARY: [(&str, &str); 1] = [("HOSTLER_TEST_SERVICE_VERSION", "99.0.0")];
 
@@ -194,7 +199,6 @@ fn bare_hostler(home: &Path) -> Command {
         }
     }
     c.env("HOSTLER_HOME", home)
-        .env("HOSTLER_LOOKY_LEDGER", home.join("no-looky-ledger.json"))
         .env("HOSTLER_TEST_FAST_KDF", "1")
         .env("HOSTLER_TEST_OWNER_PID", std::process::id().to_string())
         .stdin(Stdio::null())
@@ -282,6 +286,7 @@ fn default_env(home: &Home, registrar: Arc<dyn Registrar>) -> DoctorEnv {
         exe: BIN.into(),
         registered_exe: Arc::new(|| None),
         dev_build: false,
+        virtual_only_env: false,
     }
 }
 
@@ -296,6 +301,7 @@ fn custom_env(home: &Path) -> DoctorEnv {
         exe: BIN.into(),
         registered_exe: Arc::new(|| None),
         dev_build: false,
+        virtual_only_env: false,
     }
 }
 
@@ -432,6 +438,7 @@ const FULL_IDS: &[&str] = &[
     "project.approved",
     "project.docs",
     "project.device_rules",
+    "project.ranges",
     "secrets.required.S",
     "accounts.required.qa",
     "tools.adb",
@@ -439,6 +446,7 @@ const FULL_IDS: &[&str] = &[
     "tools.xcrun",
     "tools.ideviceinfo",
     "tools.agent_device",
+    "tools.virtual_only",
     "claims.workspace",
     "workspace.registered",
 ];
@@ -465,6 +473,7 @@ fn json_ids_are_stable() {
         "project.approved",
         "project.docs",
         "project.device_rules",
+        "project.ranges",
         "claims.workspace",
         "workspace.registered",
     ] {
@@ -779,7 +788,7 @@ async fn older_idle_locked_service_is_replaced() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn fix_never_stops_a_newer_service() {
     for (vars, id) in [
-        (&NEWER_CONTRACT, "service.contract"),
+        (&*NEWER_CONTRACT, "service.contract"),
         (&NEWER_BINARY, "service.binary"),
     ] {
         let home = Home::new();
@@ -1145,6 +1154,214 @@ fn docs_and_device_rules_states() {
 
 /// `secrets.database`, `project.approved`, `secrets.required.<NAME>` and
 /// `accounts.required.<NAME>` through their states; a secret's fixes name no env file.
+fn set_ports_pool(home: &Home, from: &str, to: &str) {
+    use hostler::contract::ranges::RangePoolSet;
+    use hostler::contract::wire::Request;
+
+    let answer = home
+        .call(Request::RangesPoolSet(RangePoolSet {
+            name: "ports".into(),
+            from: from.into(),
+            to: to.into(),
+            evict: Vec::new(),
+            person: true,
+        }))
+        .expect("pool set");
+    assert_eq!(answer["pool"]["definition"]["name"], "ports", "{answer}");
+}
+
+/// P8a `project.ranges`: a missing pool is a person's command (never a safe fix); once the
+/// pool exists, a missing allocation is a warning fixed by `hostler ranges ensure`; a slot or
+/// pool change is a problem naming `hostler ranges reassign`, never fixed by `--fix`.
+#[test]
+fn project_ranges_states_and_safe_fix() {
+    use hostler::contract::ranges::RangePoolDefine;
+    use hostler::contract::ranges::RangePoolDefinition;
+    use hostler::contract::ranges::RangePoolKind;
+    use hostler::contract::wire::Request;
+
+    let home = Home::new();
+    home.start_service();
+    let toml = "[ranges.metro]\npool = \"ports\"\nslots = [\"looky\", \"pulse\"]\n";
+    let repo = repo_with(&home, "ranges", Some(toml));
+
+    // No ports pool: a problem with the person's command, no safe fix; --fix changes nothing.
+    let (report, code) = doctor_json(&home, &repo, &["--fix"]);
+    assert_eq!(code, Some(1));
+    let found = check(&report, "project.ranges");
+    assert_eq!(found.status, CheckStatus::Problem);
+    assert!(found.message.contains("pool ports"), "{}", found.message);
+    let fix = found.fix.as_ref().unwrap();
+    assert_eq!(fix.who, Who::Person);
+    assert_eq!(
+        fix.command.as_deref(),
+        Some("hostler ranges pool set ports <A-B>")
+    );
+    assert!(!fix.safe, "{fix:?}");
+    assert!(report.fixed.iter().all(|o| o.check != "project.ranges"));
+    let all = home.call(Request::RangesList).unwrap();
+    assert_eq!(all, json!([]), "doctor defined a pool or allocated");
+
+    // The person sets the pool: now a warning with the safe fix `hostler ranges ensure`.
+    set_ports_pool(&home, "12100", "12999");
+    let (report, _) = doctor_json(&home, &repo, &[]);
+    let found = check(&report, "project.ranges");
+    assert_eq!(found.status, CheckStatus::Warn);
+    let fix = found.fix.as_ref().unwrap();
+    assert_eq!(fix.who, Who::Agent);
+    assert_eq!(fix.command.as_deref(), Some("hostler ranges ensure"));
+    assert!(fix.safe, "{fix:?}");
+
+    // --fix allocates the whole declared set.
+    let (report, _) = doctor_json(&home, &repo, &["--fix"]);
+    assert_eq!(status_of(&report, "project.ranges"), CheckStatus::Ok);
+    let outcome = report
+        .fixed
+        .iter()
+        .find(|o| o.check == "project.ranges")
+        .expect("project.ranges was fixed");
+    assert_eq!(outcome.command, "hostler ranges ensure");
+    assert_eq!(outcome.result, FixResult::Fixed);
+    let all = home.call(Request::RangesList).unwrap();
+    let rows = all.as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{all}");
+    let slots = rows[0]["slots"].as_array().unwrap();
+    assert_eq!(slots[0]["slot"], "looky");
+    assert_eq!(slots[0]["value"], "12100");
+    assert_eq!(slots[1]["slot"], "pulse");
+    assert_eq!(slots[1]["value"], "12101");
+
+    // A changed slot set: problem, no safe fix, names reassign; --fix leaves it alone.
+    std::fs::write(
+        repo.join("hostler.toml"),
+        "[ranges.metro]\npool = \"ports\"\nslots = [\"looky\", \"pulse\", \"admin\"]\n",
+    )
+    .unwrap();
+    let (report, _) = doctor_json(&home, &repo, &["--fix"]);
+    let found = check(&report, "project.ranges");
+    assert_eq!(found.status, CheckStatus::Problem);
+    assert!(found.message.contains("slots changed"), "{}", found.message);
+    let fix = found.fix.as_ref().unwrap();
+    assert!(!fix.safe, "{fix:?}");
+    assert_eq!(
+        fix.command.as_deref(),
+        Some("hostler ranges reassign metro")
+    );
+    assert!(report.fixed.iter().all(|o| o.check != "project.ranges"));
+    let all = home.call(Request::RangesList).unwrap();
+    assert_eq!(
+        all.as_array().unwrap()[0]["generation"],
+        1,
+        "doctor reassigned: {all}"
+    );
+
+    // A range moved to another pool: problem naming reassign, no safe fix.
+    let answer = home
+        .call(Request::RangesPoolDefine(RangePoolDefine {
+            definition: RangePoolDefinition {
+                name: "phones".into(),
+                kind: RangePoolKind::Block,
+                from: "+15550000000".into(),
+                to: "+15550009999".into(),
+                size: Some(100),
+                reserved: Vec::new(),
+            },
+            evict: Vec::new(),
+            person: true,
+        }))
+        .unwrap();
+    assert_eq!(answer["pool"]["definition"]["name"], "phones");
+    std::fs::write(
+        repo.join("hostler.toml"),
+        "[ranges.metro]\npool = \"phones\"\nslots = [\"looky\", \"pulse\"]\n",
+    )
+    .unwrap();
+    let (report, _) = doctor_json(&home, &repo, &[]);
+    let found = check(&report, "project.ranges");
+    assert_eq!(found.status, CheckStatus::Problem);
+    assert!(
+        found
+            .message
+            .contains("moved from pool ports to pool phones"),
+        "{}",
+        found.message
+    );
+    let fix = found.fix.as_ref().unwrap();
+    assert!(!fix.safe);
+    assert_eq!(
+        fix.command.as_deref(),
+        Some("hostler ranges reassign metro")
+    );
+}
+
+/// P8a: the service's `virtual_only` is the authority for "physical devices are not read";
+/// a shell that merely has `HOSTLER_VIRTUAL_ONLY=1` gets a different warning with no restart
+/// command. Under a custom home (test homes) the check is skipped.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn virtual_only_warns_on_the_default_home_only() {
+    // Service reports virtual_only (started with the variable), default home.
+    let home = Home::new();
+    let _service = Service::start(&home, &[("HOSTLER_VIRTUAL_ONLY", "1")]);
+    let fake = FakeRegistrar::new(&home, RegistrationState::Current);
+    let env = default_env(&home, fake);
+    let report = doctor(&env, home.dir.path(), false).await;
+    let found = check(&report, "tools.virtual_only");
+    assert_eq!(found.status, CheckStatus::Warn, "{found:?}");
+    assert!(
+        found.message.contains("physical devices are not read"),
+        "{}",
+        found.message
+    );
+    let fix = found.fix.as_ref().unwrap();
+    assert_eq!(fix.who, Who::Person);
+    assert!(!fix.safe, "{fix:?}");
+    assert!(
+        fix.command.is_none(),
+        "no copyable restart from that shell: {fix:?}"
+    );
+    assert!(
+        fix.text.contains("unset HOSTLER_VIRTUAL_ONLY"),
+        "{}",
+        fix.text
+    );
+    assert!(fix.text.contains("then restart"), "{}", fix.text);
+
+    // The same running service seen from a custom home: skipped, no warning.
+    let (report, _) = doctor_json(&home, home.dir.path(), &[]);
+    let found = check(&report, "tools.virtual_only");
+    assert_eq!(found.status, CheckStatus::Skipped, "{found:?}");
+    assert!(found.message.contains("HOSTLER_HOME"), "{}", found.message);
+
+    // Only this shell has the variable: a different warning, and the service is not
+    // virtual-only. The flag is passed explicitly, never read from the process environment.
+    let plain = Home::new();
+    let _plain_service = Service::start(&plain, &[]);
+    let fake = FakeRegistrar::new(&plain, RegistrationState::Current);
+    let mut env = default_env(&plain, fake);
+    let report = doctor(&env, plain.dir.path(), false).await;
+    let found = check(&report, "tools.virtual_only");
+    assert_eq!(found.status, CheckStatus::Ok, "{found:?}");
+
+    env.virtual_only_env = true;
+    let report = doctor(&env, plain.dir.path(), false).await;
+    let found = check(&report, "tools.virtual_only");
+    assert_eq!(found.status, CheckStatus::Warn, "{found:?}");
+    assert!(
+        found.message.contains("set in this shell"),
+        "{}",
+        found.message
+    );
+    assert!(
+        !found.message.contains("physical devices are not read"),
+        "a shell-only flag must not claim the service reads no devices: {}",
+        found.message
+    );
+    let fix = found.fix.as_ref().unwrap();
+    assert!(!fix.safe, "{fix:?}");
+    assert!(fix.command.is_none(), "{fix:?}");
+    assert!(fix.text.contains("unset"), "{}", fix.text);
+}
+
 #[test]
 fn secrets_and_accounts_states() {
     let home = Home::new();

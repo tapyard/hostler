@@ -1,0 +1,11 @@
+{
+  "agentDevice": "0.21.46",
+  "daemonStateDir": "<state>/ad/android-Pixel_9_Pro_API_37",
+  "claimFilesUnderHome": [".agent-device/device-claims/0123456789abcdef.json"],
+  "claimFilesUnderStateDir": [],
+  "claimKeys": [
+    "schemaVersion", "deviceKey", "session", "workspace", "stateDir", "device", "ownerPid",
+    "ownerStartTime", "ownerToken", "createdAtMs", "updatedAtMs", "claimOwnerKind"
+  ],
+  "deviceKeys": ["id", "family", "kind", "target", "name"]
+}

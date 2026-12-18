@@ -3,7 +3,7 @@
 use anyhow::Context;
 use rusqlite::Connection;
 
-pub(crate) const SCHEMA_VERSION: i64 = 6;
+pub(crate) const SCHEMA_VERSION: i64 = 7;
 
 pub(crate) const MIGRATION_V1: &str = "
 CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -129,6 +129,32 @@ const MIGRATION_V6: &str = "
 ALTER TABLE claim_history ADD COLUMN resource_id TEXT;
 ";
 
+/// P8a (plan "Design / Ranges", "Design / Workspaces"): machine-wide range pools, the ports
+/// ever issued or burned (never issued again), each workspace's allocations (one row per
+/// declared range; the per-pool interval check runs inside each transaction), the one-time
+/// imports with exactly what they created (`created_json`, compared by undo), the ids of
+/// forgotten workspaces (they never come back), and a device's manufacturer. Values of block
+/// pools are text (a leading `+` is kept); issued ports are integers. Only new tables and a
+/// column: every existing row stays as it is.
+const MIGRATION_V7: &str = "
+CREATE TABLE range_pools (name TEXT PRIMARY KEY,
+  kind TEXT NOT NULL CHECK (kind IN ('ports','block')), bounds_json TEXT NOT NULL, size INTEGER,
+  reserved_json TEXT NOT NULL DEFAULT '[]', high_water INTEGER,
+  defined_by TEXT NOT NULL CHECK (defined_by IN ('person','import')), import_id TEXT);
+CREATE TABLE range_issued (pool TEXT NOT NULL, value INTEGER NOT NULL, import_id TEXT,
+  PRIMARY KEY (pool, value));
+CREATE TABLE range_allocations (workspace_id TEXT NOT NULL REFERENCES workspaces(id),
+  range_name TEXT NOT NULL, pool TEXT NOT NULL, slots_json TEXT NOT NULL,
+  generation INTEGER NOT NULL, allocated_at_ms INTEGER NOT NULL, import_id TEXT,
+  PRIMARY KEY (workspace_id, range_name));
+CREATE INDEX range_allocations_pool ON range_allocations (pool);
+CREATE TABLE range_imports (id TEXT PRIMARY KEY, manifest_sha256 TEXT NOT NULL,
+  created_json TEXT NOT NULL, at_ms INTEGER NOT NULL, undone_at_ms INTEGER);
+CREATE INDEX range_imports_manifest ON range_imports (manifest_sha256);
+CREATE TABLE forgotten_workspaces (id TEXT PRIMARY KEY, at_ms INTEGER NOT NULL);
+ALTER TABLE devices ADD COLUMN manufacturer TEXT;
+";
+
 pub(crate) fn migrate(conn: &mut Connection) -> anyhow::Result<()> {
     let mut version: i64 = conn
         .pragma_query_value(None, "user_version", |row| row.get(0))
@@ -163,6 +189,10 @@ pub(crate) fn migrate(conn: &mut Connection) -> anyhow::Result<()> {
     }
     if version < 6 {
         migrate_to(conn, 6, MIGRATION_V6)?;
+        version = 6;
+    }
+    if version < 7 {
+        migrate_to(conn, 7, MIGRATION_V7)?;
     }
     Ok(())
 }
@@ -474,25 +504,207 @@ mod tests {
         assert_eq!(history[0].resource_id, None, "an old row has no stable id");
     }
 
+    /// Every table's rows, by the columns it has now: `(table, columns, rows)`.
+    fn dump(conn: &Connection) -> Vec<(String, Vec<String>, Vec<Vec<rusqlite::types::Value>>)> {
+        let tables: Vec<String> = conn
+            .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        tables
+            .into_iter()
+            .map(|table| {
+                let columns: Vec<String> = conn
+                    .prepare(&format!("SELECT name FROM pragma_table_info('{table}')"))
+                    .unwrap()
+                    .query_map([], |row| row.get(0))
+                    .unwrap()
+                    .collect::<Result<_, _>>()
+                    .unwrap();
+                let rows = rows_of(conn, &table, &columns);
+                (table, columns, rows)
+            })
+            .collect()
+    }
+
+    fn rows_of(
+        conn: &Connection,
+        table: &str,
+        columns: &[String],
+    ) -> Vec<Vec<rusqlite::types::Value>> {
+        let sql = format!("SELECT {} FROM {table} ORDER BY rowid", columns.join(", "));
+        conn.prepare(&sql)
+            .unwrap()
+            .query_map([], |row| {
+                (0..columns.len())
+                    .map(|i| row.get::<_, rusqlite::types::Value>(i))
+                    .collect()
+            })
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    }
+
+    /// P8a: a v6 database with live data (claims, devices, secrets and accounts rows, the heavy
+    /// queue) migrates to v7 keeping every row of every table, column for column; the new
+    /// tables exist and are empty, and `devices.manufacturer` reads `NULL` for every device.
+    #[test]
+    fn v6_database_with_live_data_migrates_to_v7_keeping_every_row() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("hostler.db");
+        let before = {
+            let mut conn = Connection::open(&path).unwrap();
+            for (v, sql) in [
+                (1, MIGRATION_V1),
+                (2, MIGRATION_V2),
+                (3, MIGRATION_V3),
+                (4, MIGRATION_V4),
+                (5, MIGRATION_V5),
+                (6, MIGRATION_V6),
+            ] {
+                migrate_to(&mut conn, v, sql).unwrap();
+            }
+            conn.execute_batch(
+                "INSERT INTO settings (key, value) VALUES ('heavy.capacity', '2');
+                 INSERT INTO projects (id, common_dir, name, created_at_ms, approved_at_ms, \
+                 group_uuid, dir_identity) VALUES ('p1', '/work/app/.git', 'app', 1, 2, 'g1', \
+                 'dev:1:ino:2'), ('p2', '/work/lib/.git', 'lib', 1, NULL, NULL, NULL);
+                 INSERT INTO workspaces (id, project_id, path, git_dir, created_at_ms, \
+                 last_seen_ms, root_dev) VALUES ('ws-1', 'p1', '/work/app', '/work/app/.git', 1, \
+                 2, 7), ('ws-2', 'p1', '/work/app2', '/work/app/.git/worktrees/app2', 1, 3, 7);
+                 INSERT INTO claims (id, resource, kind, parent, workspace_id, holder_json, \
+                 child_json, group_json, binding_json, command, granted_at_ms, nested_in) VALUES \
+                 ('c1', 'device:android:SERIAL0001', 'hold', NULL, 'ws-1', \
+                 '{\"pid\":42,\"boot_id\":\"b\",\"start_time\":1}', NULL, NULL, NULL, \
+                 'make e2e', 3, NULL), ('c2', 'device:android:SERIAL0001', 'reservation', NULL, \
+                 'ws-1', NULL, NULL, NULL, NULL, NULL, 2, NULL);
+                 INSERT INTO claim_requests (id, ticket, selector_json, workspace_id, \
+                 requester_json, purpose_json, created_at_ms, nested_in) VALUES ('r1', 1, \
+                 '{}', 'ws-2', '{}', '{}', 4, NULL);
+                 INSERT INTO claim_history (id, resource, kind, workspace_path, command, \
+                 granted_at_ms, ended_at_ms, reason, exit_code, detail, resource_id) VALUES \
+                 ('c0', 'screen', 'lease', '/work/app', 'make test', 1, 2, 'released', 0, NULL, \
+                 'screen');
+                 INSERT INTO devices (resource, platform, kind, alias, alias_by_person, model, \
+                 name, os_version, note, coredevice_id, serials_json, first_seen_ms, \
+                 last_seen_ms, registered_at_ms) VALUES ('device:android:SERIAL0001', 'android', \
+                 'physical', 'pixel-9', 1, 'Pixel 9', NULL, '15', 'left', NULL, \
+                 '[\"SERIAL0001\"]', 1, 5, 2);
+                 INSERT INTO device_apps (resource, app_id, version_name, version_code, \
+                 installed_json, updated_json, first_seen_ms, last_seen_ms) VALUES \
+                 ('device:android:SERIAL0001', 'com.example.app', '1.0', '1', NULL, NULL, 1, 5);
+                 INSERT INTO claim_windows (claim_id, resource, workspace_id, workspace_path, \
+                 branch, head_commit, command, from_ms, to_ms) VALUES ('c1', \
+                 'device:android:SERIAL0001', 'ws-1', '/work/app', 'main', 'abc', 'make e2e', 3, \
+                 NULL);
+                 INSERT INTO secret_shares (source_project, name, target_project, \
+                 created_at_ms) VALUES ('p1', 'API_KEY', 'p2', 5);
+                 INSERT INTO secret_requests (id, project_id, name, reason, requester_json, \
+                 state, created_at_ms, answered_at_ms) VALUES ('sr1', 'p1', 'API_KEY', 'tests', \
+                 '{}', 'pending', 4, NULL);
+                 INSERT INTO account_requests (id, project_id, name, fields_json, reason, \
+                 requester_json, state, created_at_ms, answered_at_ms) VALUES ('ar1', 'p1', \
+                 'qa-user', '[\"session\"]', 'e2e', '{}', 'pending', 4, NULL);
+                 INSERT INTO project_declared (project_id, json, updated_at_ms) VALUES ('p1', \
+                 '{}', 4);
+                 INSERT INTO password_limit (id, failures, last_failure_at_ms) VALUES (1, 2, 9);
+                 INSERT INTO heavy_entries (id, ticket, kind, command, cwd, workspace_root, \
+                 holder_json, state, enqueued_at_ms, nested_in) VALUES ('e1', 7, 'gradle', \
+                 'make', '/work/app', NULL, '{}', 'running', 10, 'c1');",
+            )
+            .unwrap();
+            dump(&conn)
+        };
+        let populated = before
+            .iter()
+            .filter(|(_, _, rows)| !rows.is_empty())
+            .count();
+        assert!(populated >= 15, "{populated} tables hold rows");
+
+        let store = Store::open(&path).unwrap();
+        assert_eq!(user_version(&store.conn), 7);
+        for (table, columns, rows) in &before {
+            assert_eq!(&rows_of(&store.conn, table, columns), rows, "{table}");
+        }
+        assert_eq!(store.claims().unwrap().len(), 2);
+        assert_eq!(store.workspaces().unwrap().len(), 2);
+        let manufacturer: Option<String> = store
+            .conn
+            .query_row("SELECT manufacturer FROM devices", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(manufacturer, None);
+        for table in [
+            "range_pools",
+            "range_issued",
+            "range_allocations",
+            "range_imports",
+            "forgotten_workspaces",
+        ] {
+            let n: i64 = store
+                .conn
+                .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(n, 0, "{table}");
+        }
+        // The new tables take their rows, with the keys and checks of the design.
+        store
+            .conn
+            .execute_batch(
+                "INSERT INTO range_pools (name, kind, bounds_json, size, reserved_json, \
+                 high_water, defined_by, import_id) VALUES ('ports', 'ports', \
+                 '{\"from\":\"12100\",\"to\":\"12999\"}', NULL, '[]', 12102, 'person', NULL);
+                 INSERT INTO range_issued (pool, value, import_id) VALUES ('ports', 12100, NULL);
+                 INSERT INTO range_allocations (workspace_id, range_name, pool, slots_json, \
+                 generation, allocated_at_ms, import_id) VALUES ('ws-1', 'metro', 'ports', \
+                 '[]', 1, 9, NULL);
+                 INSERT INTO range_imports (id, manifest_sha256, created_json, at_ms, \
+                 undone_at_ms) VALUES ('imp-1', 'abc', '{}', 9, NULL);
+                 INSERT INTO forgotten_workspaces (id, at_ms) VALUES ('ws-0', 9);",
+            )
+            .unwrap();
+        for duplicate in [
+            "INSERT INTO range_issued (pool, value) VALUES ('ports', 12100)",
+            "INSERT INTO range_allocations (workspace_id, range_name, pool, slots_json, \
+             generation, allocated_at_ms) VALUES ('ws-1', 'metro', 'ports', '[]', 1, 9)",
+            "INSERT INTO forgotten_workspaces (id, at_ms) VALUES ('ws-0', 10)",
+            "INSERT INTO range_pools (name, kind, bounds_json, defined_by) VALUES ('x', \
+             'stripes', '{}', 'person')",
+            "INSERT INTO range_pools (name, kind, bounds_json, defined_by) VALUES ('y', \
+             'block', '{}', 'branch')",
+        ] {
+            assert!(store.conn.execute(duplicate, []).is_err(), "{duplicate}");
+        }
+
+        // Reopening a v7 database migrates nothing.
+        drop(store);
+        let store = Store::open(&path).unwrap();
+        assert_eq!(user_version(&store.conn), 7);
+        assert_eq!(store.claims().unwrap().len(), 2);
+    }
+
     #[test]
     fn newer_user_version_refused() {
         let dir = tempdir().unwrap();
         let path = dir.path().join("hostler.db");
         {
             let conn = Connection::open(&path).unwrap();
-            conn.pragma_update(None, "user_version", 7).unwrap();
+            conn.pragma_update(None, "user_version", SCHEMA_VERSION + 1)
+                .unwrap();
         }
         let err = match Store::open(&path) {
             Ok(_) => panic!("opening a newer database must fail"),
             Err(err) => format!("{err:#}"),
         };
         assert!(
-            err.contains("version 7") && err.contains("schema version 6"),
+            err.contains(&format!("version {}", SCHEMA_VERSION + 1))
+                && err.contains(&format!("schema version {SCHEMA_VERSION}")),
             "{err}"
         );
-        // Never rewritten: still 7, still not WAL.
+        // Never rewritten: still newer, still not WAL.
         let conn = Connection::open(&path).unwrap();
-        assert_eq!(user_version(&conn), 7);
+        assert_eq!(user_version(&conn), SCHEMA_VERSION + 1);
         let mode: String = conn
             .pragma_query_value(None, "journal_mode", |row| row.get(0))
             .unwrap();

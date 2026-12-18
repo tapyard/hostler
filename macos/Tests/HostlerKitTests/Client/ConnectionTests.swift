@@ -96,7 +96,7 @@ let statusJSON = """
         let hello = Task { try await connection.hello(client: "hostler-app 0.0.4") }
         let frame = try await wire.peer.nextFrame()
         #expect(frame == .object(["id": .int(1), "method": .string("hello"),
-                                  "params": .object(["contract_version": .int(8),
+                                  "params": .object(["contract_version": .int(9),
                                                      "client": .string("hostler-app 0.0.4")])]))
         try await wire.peer.answer(frame["id"], result: """
             {"contract_version":5,"service_version":"0.0.4","boot_id":"b1","instance":"i1"}

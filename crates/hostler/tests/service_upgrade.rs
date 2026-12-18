@@ -19,7 +19,12 @@ use hostler::service::{NoManager, ServiceManager};
 use serde_json::{Value, json};
 
 const OLDER: [(&str, &str); 1] = [("HOSTLER_TEST_CONTRACT_VERSION", "3")];
-const NEWER: [(&str, &str); 1] = [("HOSTLER_TEST_CONTRACT_VERSION", "9")];
+/// A contract one newer than this build's (P8a, R5 P5-1): derived from `CONTRACT_VERSION`, never
+/// a literal, so a contract bump changes no test.
+static NEWER_VERSION: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| (hostler::contract::CONTRACT_VERSION + 1).to_string());
+static NEWER: std::sync::LazyLock<[(&str, &str); 1]> =
+    std::sync::LazyLock::new(|| [("HOSTLER_TEST_CONTRACT_VERSION", NEWER_VERSION.as_str())]);
 
 /// A `hostler service run` started with test variables of its own (the client never has them).
 /// Dropped: stopped if it still runs, then reaped.
@@ -209,7 +214,10 @@ fn older_idle_service_is_replaced() {
     let out = run(&home, &["service", "start"]);
     assert!(out.status.success(), "service start: {}", stderr(&out));
     assert!(
-        stderr(&out).contains("replaced an older hostler service (contract 3 → 8)"),
+        stderr(&out).contains(&format!(
+            "replaced an older hostler service (contract 3 → {})",
+            hostler::contract::CONTRACT_VERSION
+        )),
         "{}",
         stderr(&out)
     );
@@ -421,7 +429,7 @@ async fn status_without_secrets_field_is_kept() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn newer_service_is_never_stopped() {
     let home = Home::new();
-    let newer = Service::start(&home, &NEWER);
+    let newer = Service::start(&home, &*NEWER);
     let err = start_path(&home.paths(), Replace::OnMismatch)
         .await
         .expect("a newer service is kept");
@@ -464,7 +472,10 @@ async fn newer_service_is_never_stopped() {
         "{error}"
     );
     assert_eq!(pid(&home), Some(newer.pid()));
-    assert_eq!(status(&home)["data"]["contract_version"], 9);
+    assert_eq!(
+        status(&home)["data"]["contract_version"],
+        hostler::contract::CONTRACT_VERSION + 1
+    );
 }
 
 /// Holds never block a stop; a TTL hold survives the replacement in the store.

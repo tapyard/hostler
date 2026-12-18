@@ -1,0 +1,40 @@
+{
+  "allocation": {
+    "allocated_at_ms": 3000,
+    "generation": 2,
+    "import_id": null,
+    "pool": "ports",
+    "range": "metro",
+    "slots": [
+      {
+        "last": null,
+        "slot": "app",
+        "value": "12102"
+      },
+      {
+        "last": null,
+        "slot": "admin",
+        "value": "12103"
+      },
+      {
+        "last": null,
+        "slot": "docs",
+        "value": "12104"
+      }
+    ],
+    "workspace_id": "ws-1",
+    "workspace_path": "/work/app"
+  },
+  "retired": [
+    {
+      "last": null,
+      "slot": "app",
+      "value": "12100"
+    },
+    {
+      "last": null,
+      "slot": "admin",
+      "value": "12101"
+    }
+  ]
+}

@@ -437,10 +437,6 @@ fn while_parent_hold_ends_with_the_parent() {
         .args(["-c", &script])
         .current_dir(&repo)
         .env("HOSTLER_HOME", &home.home)
-        .env(
-            "HOSTLER_LOOKY_LEDGER",
-            home.home.join("no-looky-ledger.json"),
-        )
         .env("HOSTLER_TEST_FAST_KDF", "1")
         .stdin(Stdio::null())
         .output()

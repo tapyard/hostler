@@ -767,6 +767,9 @@ pub(crate) mod tests {
             checking_sessions: false,
             first_seen_ms: 0,
             last_seen_ms: 0,
+            standing: None,
+            manufacturer: None,
+            endpoints: Vec::new(),
         }
     }
 

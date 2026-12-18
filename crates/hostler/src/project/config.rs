@@ -27,8 +27,16 @@ pub struct ProjectConfig {
     /// The commands that must run through `hostler run --heavy`.
     pub heavy: Vec<String>,
     pub agents: Agents,
-    /// `[ranges]` is stage 2: accepted with any content, never read.
-    pub ranges_present: bool,
+    /// `[ranges.<name>]` (P8a): the pool each range draws from and its slot names. Pools are a
+    /// person's (`hostler ranges pool define|set`), never a branch's, so no bounds or policy.
+    pub ranges: BTreeMap<String, RangeConfig>,
+}
+
+/// One `[ranges.<name>]`: a pool name and the slot names, in order (values bind by name).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RangeConfig {
+    pub pool: String,
+    pub slots: Vec<String>,
 }
 
 /// App ids, to label this project's installs on a device.
@@ -140,14 +148,13 @@ pub fn parse(src: &str) -> Result<ProjectConfig, Vec<ConfigProblem>> {
                     message: "`agents` must be a table".into(),
                 }),
             },
-            // Stage 2: the table is reserved with any content and never read (`warn_reserved`
-            // notes it once per process). Any other spelling of the name is an ordinary unknown
-            // top-level key.
             "ranges" => match value.get_ref() {
-                DeValue::Table(_) => config.ranges_present = true,
+                DeValue::Table(table) => {
+                    parse_ranges(table, src, key_line, &mut config, &mut problems)
+                }
                 _ => problems.push(ConfigProblem {
-                    line: key_line,
-                    message: "unknown key `ranges`".into(),
+                    line: line_of(src, value.span().start),
+                    message: "`ranges` must be a table".into(),
                 }),
             },
             other => match value.get_ref() {
@@ -225,6 +232,18 @@ impl ProjectConfig {
     /// The commands that must run through `hostler run --heavy`.
     pub fn heavy_commands(&self) -> &[String] {
         &self.heavy
+    }
+
+    /// The declared ranges as `ranges.ensure` and `ranges.show` send them, by name.
+    pub fn range_decls(&self) -> Vec<crate::contract::ranges::RangeDecl> {
+        self.ranges
+            .iter()
+            .map(|(name, range)| crate::contract::ranges::RangeDecl {
+                name: name.clone(),
+                pool: range.pool.clone(),
+                slots: range.slots.clone(),
+            })
+            .collect()
     }
 
     /// What `workspace.resolve` sends for the service to store (P5): names, purposes, fields
@@ -307,9 +326,13 @@ pub fn render(config: &ProjectConfig) -> String {
             out.push_str(&format!("device_rules = {}\n", toml_string(&value)));
         }
     }
-    if config.ranges_present {
-        out.push_str("\n# Reserved for a later hostler version; not read.\n");
-        out.push_str("[ranges]\n");
+    for (name, range) in &config.ranges {
+        out.push_str(
+            "\n# A range: the pool a person defined, and this checkout's slots, bound by name.\n",
+        );
+        out.push_str(&format!("[ranges.{}]\n", toml_key(name)));
+        out.push_str(&format!("pool = {}\n", toml_string(&range.pool)));
+        out.push_str(&format!("slots = {}\n", toml_array(&range.slots)));
     }
     out
 }
@@ -377,7 +400,7 @@ fn parse_apps(
             continue;
         }
         let mut seen = BTreeSet::new();
-        for (index, (line, id)) in entries.iter().enumerate() {
+        for (index, line, id) in &entries {
             if !seen.insert(id.clone()) {
                 problems.push(ConfigProblem {
                     line: *line,
@@ -542,7 +565,7 @@ fn parse_accounts(
                         continue;
                     }
                     let mut seen = BTreeSet::new();
-                    for (index, (entry_line, field)) in entries.iter().enumerate() {
+                    for (index, entry_line, field) in &entries {
                         if !seen.insert(field.clone()) {
                             problems.push(ConfigProblem {
                                 line: *entry_line,
@@ -602,7 +625,7 @@ fn parse_heavy(
             });
             continue;
         }
-        for (index, (line, command)) in entries.iter().enumerate() {
+        for (index, line, command) in &entries {
             if command.is_empty() || command.chars().count() > 200 {
                 problems.push(ConfigProblem {
                     line: *line,
@@ -642,7 +665,7 @@ fn parse_agents(
                     });
                     continue;
                 }
-                for (index, (line, path)) in entries.iter().enumerate() {
+                for (index, line, path) in &entries {
                     if !valid_agent_path(path) {
                         problems.push(ConfigProblem {
                             line: *line,
@@ -678,6 +701,126 @@ fn parse_agents(
 
 // ---------------------------------------------------------------------------------------------
 // Rules
+
+/// `[ranges.<name>]`: `pool` and `slots` only, with the name rule of `ranges::valid_name`.
+/// A key is named in a problem only once it passed the rule; values never are.
+fn parse_ranges(
+    table: &DeTable<'_>,
+    src: &str,
+    table_line: usize,
+    config: &mut ProjectConfig,
+    problems: &mut Vec<ConfigProblem>,
+) {
+    use crate::ranges::{MAX_RANGES, MAX_SLOTS, valid_name};
+    if table.len() > MAX_RANGES {
+        problems.push(ConfigProblem {
+            line: table_line,
+            message: format!("ranges: at most {MAX_RANGES} ranges"),
+        });
+        return;
+    }
+    for (name_key, decl_value) in table.iter() {
+        let name: &str = name_key.get_ref();
+        let name_line = line_of(src, name_key.span().start);
+        if !valid_name(name) {
+            problems.push(ConfigProblem {
+                line: name_line,
+                message: "invalid range name (1 to 32 lowercase letters, digits, - or _, \
+                          starting with a letter)"
+                    .into(),
+            });
+            continue;
+        }
+        let DeValue::Table(decl) = decl_value.get_ref() else {
+            problems.push(ConfigProblem {
+                line: line_of(src, decl_value.span().start),
+                message: format!("`ranges.{name}` must be a table"),
+            });
+            continue;
+        };
+        let mut pool = None;
+        let mut slots = None;
+        let before = problems.len();
+        for (key, value) in decl.iter() {
+            let field: &str = key.get_ref();
+            let line = line_of(src, value.span().start);
+            match field {
+                "pool" => match value.get_ref().as_str() {
+                    Some(text) if valid_name(text) => pool = Some(text.to_string()),
+                    Some(_) => problems.push(ConfigProblem {
+                        line,
+                        message: format!("ranges.{name}.pool: not a pool name"),
+                    }),
+                    None => problems.push(ConfigProblem {
+                        line,
+                        message: format!("ranges.{name}.pool: must be a string"),
+                    }),
+                },
+                "slots" => {
+                    let key = format!("ranges.{name}.slots");
+                    let Some(entries) = string_values(value, src, &key, problems) else {
+                        continue;
+                    };
+                    if entries.is_empty() || entries.len() > MAX_SLOTS {
+                        problems.push(ConfigProblem {
+                            line,
+                            message: format!("{key}: 1 to {MAX_SLOTS} slots"),
+                        });
+                        continue;
+                    }
+                    let mut seen = BTreeSet::new();
+                    let mut names = Vec::new();
+                    for (index, entry_line, slot) in &entries {
+                        if !valid_name(slot) {
+                            problems.push(ConfigProblem {
+                                line: *entry_line,
+                                message: format!("{key}[{index}]: not a slot name"),
+                            });
+                        } else if !seen.insert(slot.clone()) {
+                            problems.push(ConfigProblem {
+                                line: *entry_line,
+                                message: format!("{key}[{index}]: listed twice"),
+                            });
+                        } else {
+                            names.push(slot.clone());
+                        }
+                    }
+                    slots = Some(names);
+                }
+                other => problems.push(ConfigProblem {
+                    line: line_of(src, key.span().start),
+                    message: format!(
+                        "ranges.{name}: unknown key `{other}` (a range names only its pool and \
+                         slots; pools are defined by a person)"
+                    ),
+                }),
+            }
+        }
+        let decl_line = line_of(src, decl_value.span().start);
+        match (pool, slots) {
+            (Some(pool), Some(slots)) if problems.len() == before => {
+                config
+                    .ranges
+                    .insert(name.to_string(), RangeConfig { pool, slots });
+            }
+            (pool, slots) => {
+                let clean = problems.len() == before;
+                if pool.is_none() && clean {
+                    problems.push(ConfigProblem {
+                        line: decl_line,
+                        message: format!("ranges.{name}: `pool` is required"),
+                    });
+                }
+                if slots.is_none() && clean {
+                    problems.push(ConfigProblem {
+                        line: decl_line,
+                        message: format!("ranges.{name}: `slots` is required"),
+                    });
+                }
+            }
+        }
+    }
+}
 
 fn check_project_name(name: &str) -> Option<&'static str> {
     if name.chars().count() > 64 {
@@ -771,14 +914,14 @@ fn parse_doc_ref(text: &str) -> Result<DocRef, &'static str> {
     })
 }
 
-/// The strings of an array value, in order, each with its line. A problem (and `None`) when the
+/// The strings of an array value, in order, each with its index in the array and its line. A problem (and `None`) when the
 /// value is not an array of strings; the problem never quotes an entry.
 fn string_values(
     value: &Spanned<DeValue<'_>>,
     src: &str,
     key: &str,
     problems: &mut Vec<ConfigProblem>,
-) -> Option<Vec<(usize, String)>> {
+) -> Option<Vec<(usize, usize, String)>> {
     let Some(items) = value.get_ref().as_array() else {
         problems.push(ConfigProblem {
             line: line_of(src, value.span().start),
@@ -786,10 +929,12 @@ fn string_values(
         });
         return None;
     };
+    // Each entry keeps its index in the original array, so a diagnostic after a skipped
+    // non-string still names the right element.
     let mut out = Vec::with_capacity(items.len());
-    for item in items.iter() {
+    for (index, item) in items.iter().enumerate() {
         match item.get_ref().as_str() {
-            Some(text) => out.push((line_of(src, item.span().start), text.to_string())),
+            Some(text) => out.push((index, line_of(src, item.span().start), text.to_string())),
             None => problems.push(ConfigProblem {
                 line: line_of(src, item.span().start),
                 message: format!("{key}: every entry must be a string"),
@@ -886,7 +1031,13 @@ mod tests {
                         docs = [\"AGENTS.md\"]\n\
                         device_rules = \"AGENTS.md#device-handling\"\n\
                         \n\
-                        [ranges]\n";
+                        [ranges.metro]\n\
+                        pool = \"ports\"\n\
+                        slots = [\"looky\", \"pulse\"]\n\
+                        \n\
+                        [ranges.stage-phones]\n\
+                        pool = \"stage-phones\"\n\
+                        slots = [\"block\"]\n";
 
     #[test]
     fn full_schema_parses() {
@@ -921,7 +1072,21 @@ mod tests {
                 heading: Some("device-handling".into()),
             })
         );
-        assert!(config.ranges_present);
+        assert_eq!(
+            config.range_decls(),
+            vec![
+                crate::contract::ranges::RangeDecl {
+                    name: "metro".into(),
+                    pool: "ports".into(),
+                    slots: vec!["looky".into(), "pulse".into()],
+                },
+                crate::contract::ranges::RangeDecl {
+                    name: "stage-phones".into(),
+                    pool: "stage-phones".into(),
+                    slots: vec!["block".into()],
+                },
+            ]
+        );
         assert_eq!(config.app_ids(Platform::Android), ["com.example.muse"]);
         assert_eq!(config.app_ids(Platform::Ios), ["com.example.app"]);
     }
@@ -938,7 +1103,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(config.name.as_deref(), Some("app"));
-        assert!(!config.ranges_present);
+        assert!(config.ranges.is_empty());
         let decl = &config.secrets["API_KEY"];
         assert_eq!(decl.purpose, "the API key");
         assert_eq!(decl.env.as_deref(), Some("APP_API_KEY"));
@@ -975,26 +1140,128 @@ mod tests {
     }
 
     #[test]
-    fn ranges_is_reserved_as_a_table() {
-        // The table is reserved with any content (`[ranges.x]` is a sub-table of it).
-        for src in [
-            "[ranges]\n",
-            "[ranges]\nmin = 1\nmax = 10\n",
-            "[ranges.build]\nfrom = \"0.1.0\"\n",
-        ] {
-            let config = parse(src).unwrap_or_else(|e| panic!("{src:?}: {e:?}"));
-            assert!(config.ranges_present, "{src:?}");
-        }
+    fn ranges_name_a_pool_and_slots() {
+        // An empty `[ranges]` table declares nothing; slot order is kept.
+        assert!(parse("[ranges]\n").unwrap().ranges.is_empty());
+        let config =
+            parse("[ranges.metro]\npool = \"ports\"\nslots = [\"pulse\", \"looky\"]\n").unwrap();
+        assert_eq!(
+            config.ranges["metro"],
+            RangeConfig {
+                pool: "ports".into(),
+                slots: vec!["pulse".into(), "looky".into()],
+            }
+        );
 
-        // Only the table is reserved: any other spelling of the name is an ordinary unknown
-        // top-level key, with its line.
+        // Not a table, at its line.
         for src in ["ranges = 3\n", "ranges = [1, 2]\n", "ranges = \"later\"\n"] {
             let found = problems(src);
             assert_eq!(found.len(), 1, "{src:?}: {found:?}");
             assert_eq!(found[0].line, 1, "{src:?}");
-            assert_eq!(found[0].message, "unknown key `ranges`", "{src:?}");
+            assert_eq!(found[0].message, "`ranges` must be a table", "{src:?}");
         }
-        assert_eq!(messages("ranges = 3\n"), ["unknown key `ranges`"]);
+        assert_eq!(
+            messages("[ranges]\nmetro = 3\n"),
+            ["`ranges.metro` must be a table"]
+        );
+    }
+
+    #[test]
+    fn range_problems_name_the_line_never_a_value() {
+        // Bounds and policies are a person's (pools), never a branch's.
+        let found = problems(
+            "[ranges.metro]\n\
+             pool = \"ports\"\n\
+             slots = [\"looky\"]\n\
+             from = \"0.1.0\"\n",
+        );
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].line, 4);
+        assert!(
+            found[0]
+                .message
+                .starts_with("ranges.metro: unknown key `from`"),
+            "{found:?}"
+        );
+
+        assert_eq!(
+            messages("[ranges.metro]\nslots = [\"a\"]\n"),
+            ["ranges.metro: `pool` is required"]
+        );
+        assert_eq!(
+            messages("[ranges.metro]\npool = \"ports\"\n"),
+            ["ranges.metro: `slots` is required"]
+        );
+        assert_eq!(
+            messages("[ranges.metro]\n"),
+            [
+                "ranges.metro: `pool` is required",
+                "ranges.metro: `slots` is required"
+            ]
+        );
+        assert_eq!(
+            messages("[ranges.metro]\npool = \"ports\"\nslots = []\n"),
+            ["ranges.metro.slots: 1 to 16 slots"]
+        );
+
+        // Invalid names: the key and the values are never quoted.
+        let secret = "S3CR3T-value";
+        for src in [
+            format!("[ranges.{secret}]\npool = \"ports\"\nslots = [\"a\"]\n"),
+            format!("[ranges.metro]\npool = \"{secret}\"\nslots = [\"a\"]\n"),
+            format!("[ranges.metro]\npool = \"ports\"\nslots = [\"{secret}\"]\n"),
+            "[ranges.metro]\npool = 3\nslots = [\"a\", \"a\"]\n".to_string(),
+        ] {
+            let found = problems(&src);
+            assert!(!found.is_empty(), "{src:?}");
+            for problem in &found {
+                assert!(!problem.message.contains(secret), "{src:?}: {found:?}");
+            }
+        }
+        let found = problems("[ranges.Metro]\npool = \"ports\"\nslots = [\"a\"]\n");
+        assert_eq!(found[0].line, 1);
+        assert!(
+            found[0].message.starts_with("invalid range name"),
+            "{found:?}"
+        );
+        let found = problems("[ranges.metro]\npool = \"ports\"\nslots = [\"a\",\n \"a\"]\n");
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].line, 4);
+        assert_eq!(found[0].message, "ranges.metro.slots[1]: listed twice");
+
+        // A skipped non-string keeps the later entries' original indexes (R1 H1b-9).
+        for (src, expected) in [
+            (
+                "[ranges.metro]\npool = \"ports\"\nslots = [7, \"ok\", \"ok\"]\n",
+                "ranges.metro.slots[2]: listed twice",
+            ),
+            (
+                "[ranges.metro]\npool = \"ports\"\nslots = [7, \"ok\", \"S3CR3T-value\"]\n",
+                "ranges.metro.slots[2]: not a slot name",
+            ),
+        ] {
+            let found = problems(src);
+            assert_eq!(found.len(), 2, "{src:?}: {found:?}");
+            assert_eq!(
+                (found[0].line, found[0].message.as_str()),
+                (3, "ranges.metro.slots: every entry must be a string")
+            );
+            assert_eq!((found[1].line, found[1].message.as_str()), (3, expected));
+            assert!(
+                found
+                    .iter()
+                    .all(|p| !p.message.contains("S3CR3T") && !p.message.contains("ok"))
+            );
+        }
+        // The same for the other arrays.
+        let found = problems("[apps]\nandroid = [1, \"com.a.b\", \"com.a.b\"]\n");
+        assert_eq!(found[1].message, "apps.android[2]: listed twice");
+
+        // At most 16 ranges.
+        let many: String = (0..17)
+            .map(|n| format!("[ranges.r{n}]\npool = \"ports\"\nslots = [\"a\"]\n"))
+            .collect();
+        assert_eq!(messages(&many), ["ranges: at most 16 ranges"]);
     }
 
     #[test]
@@ -1408,6 +1675,8 @@ mod tests {
         let mut max_fields = false;
         let mut max_commands = false;
         let mut max_docs = false;
+        let mut max_ranges = false;
+        let mut max_slots = false;
         for round in 0..300 {
             let config = random_config(&mut rng, round);
             let rendered = render(&config);
@@ -1422,11 +1691,22 @@ mod tests {
                 .any(|a| a.fields.len() == MAX_ACCOUNT_FIELDS);
             max_commands |= config.heavy.len() == MAX_HEAVY_COMMANDS;
             max_docs |= config.agents.docs.len() == MAX_AGENT_DOCS;
+            max_ranges |= config.ranges.len() == crate::ranges::MAX_RANGES;
+            max_slots |= config
+                .ranges
+                .values()
+                .any(|r| r.slots.len() == crate::ranges::MAX_SLOTS);
         }
         assert!(
-            max_android && max_ios && max_fields && max_commands && max_docs,
+            max_android
+                && max_ios
+                && max_fields
+                && max_commands
+                && max_docs
+                && max_ranges
+                && max_slots,
             "the generator must reach every maximum: {max_android} {max_ios} {max_fields} \
-             {max_commands} {max_docs}"
+             {max_commands} {max_docs} {max_ranges} {max_slots}"
         );
     }
 
@@ -1514,7 +1794,15 @@ mod tests {
                     heading: Some("C# rules".into()),
                 }),
             },
-            ranges_present: true,
+            ranges: BTreeMap::from([(
+                "metro".into(),
+                RangeConfig {
+                    pool: "ports".into(),
+                    slots: (0..crate::ranges::MAX_SLOTS)
+                        .map(|n| format!("slot-{n}"))
+                        .collect(),
+                },
+            )]),
         };
         let rendered = render(&config);
         assert_eq!(parse(&rendered).unwrap(), config, "{rendered}");
@@ -1553,8 +1841,15 @@ mod tests {
                         docs = [\"AGENTS.md\"]\n\
                         device_rules = \"AGENTS.md#device-handling\"\n\
                         \n\
-                        # Reserved for a later hostler version; not read.\n\
-                        [ranges]\n";
+                        # A range: the pool a person defined, and this checkout's slots, bound by name.\n\
+                        [ranges.metro]\n\
+                        pool = \"ports\"\n\
+                        slots = [\"looky\", \"pulse\"]\n\
+                        \n\
+                        # A range: the pool a person defined, and this checkout's slots, bound by name.\n\
+                        [ranges.stage-phones]\n\
+                        pool = \"stage-phones\"\n\
+                        slots = [\"block\"]\n";
         assert_eq!(render(&parse(FULL).unwrap()), expected);
     }
 
@@ -1572,7 +1867,7 @@ mod tests {
             "[accounts.",
             "[heavy]",
             "[agents]",
-            "[ranges]",
+            "[ranges.",
         ];
         let mut at = 0;
         for part in order {
@@ -1732,7 +2027,21 @@ mod tests {
                 },
             });
         }
-        config.ranges_present = rng.chance(4);
+        for n in 0..count(rng, crate::ranges::MAX_RANGES) {
+            config.ranges.insert(
+                format!("range-{n}"),
+                RangeConfig {
+                    pool: if n % 2 == 0 {
+                        "ports".into()
+                    } else {
+                        format!("pool_{n}")
+                    },
+                    slots: (0..=count(rng, crate::ranges::MAX_SLOTS - 1))
+                        .map(|slot| format!("s{slot}"))
+                        .collect(),
+                },
+            );
+        }
         config
     }
 

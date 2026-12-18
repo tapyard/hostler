@@ -20,6 +20,9 @@ const THREAT_MODEL: &str = "hostler protects against accidental exposure and aga
 const FORCE_SENTENCE: &str = "An agent uses --force only with the operator's explicit permission.";
 
 /// The full text of one guide topic.
+/// The README, whose examples agents copy too.
+const README: &str = include_str!("../../../README.md");
+
 fn topic_text(name: &str) -> String {
     let output = run(&["guide", name]);
     assert!(output.status.success(), "{output:?}");
@@ -97,8 +100,8 @@ fn guide_lists_topics() {
 #[test]
 fn guide_lists_the_table_in_order() {
     let expected = [
-        "start", "heavy", "secrets", "holds", "devices", "screen", "machines", "accounts", "init",
-        "doctor", "sandbox", "recovery",
+        "start", "heavy", "secrets", "holds", "ranges", "devices", "screen", "machines",
+        "accounts", "init", "doctor", "sandbox", "recovery",
     ];
     let table: Vec<&str> = hostler::guide::TOPICS.iter().map(|t| t.name).collect();
     assert_eq!(table, expected);
@@ -345,26 +348,520 @@ fn guide_lists_devices() {
     );
 }
 
-/// Every React Native run in the guides names the lease's serial and keeps Metro out of a new
+/// Every React Native run in the guides names one explicit target and keeps Metro out of a new
 /// window: the React Native CLI does not read `ANDROID_SERIAL`, so a bare `run-android` drives
-/// every attached device (pilot F-1).
+/// every attached device (pilot F-1). P8a fix round: the Android example builds with
+/// `build-android` in the heavy slot, then installs with `run-android --device "$ANDROID_SERIAL"
+/// --binary-path`, re-reading the transport in a fresh `run --device`; `run-ios` is only named
+/// to forbid it.
 #[test]
 fn guides_pin_every_react_native_run_to_the_lease() {
     const PINNED: &str = "npx react-native run-android --device \"$ANDROID_SERIAL\" --no-packager";
+    let devices = normalized(&topic_text("devices"));
+    assert!(
+        devices.contains("hostler run --device pixel-9-emu -- <driver>"),
+        "{devices}"
+    );
+    assert!(
+        devices.contains("hostler run --device pixel-9-emu --boot -- <driver>"),
+        "{devices}"
+    );
+    assert!(
+        devices.contains(
+            "npx react-native build-android --mode <mode> --active-arch-only --extra-params \
+             \"-PreactNativeDevServerPort=<port>\""
+        ),
+        "{devices}"
+    );
+    assert!(
+        devices.contains(
+            "hostler run --device pixel-9-emu -- sh -c 'npx react-native run-android --device \
+             \"$ANDROID_SERIAL\" --binary-path <apk> --port <port> --no-packager'"
+        ),
+        "{devices}"
+    );
+    assert!(
+        !devices.contains("--deviceId"),
+        "the devices guide still uses the deprecated --deviceId"
+    );
+    let init = normalized(&topic_text("init"));
+    assert!(init.contains(PINNED), "the init guide lacks {PINNED:?}");
+    assert!(
+        !init.contains("--deviceId"),
+        "the init guide still uses the deprecated --deviceId"
+    );
     for topic in ["devices", "init"] {
         let text = normalized(&topic_text(topic));
-        assert!(text.contains(PINNED), "the {topic} guide lacks {PINNED:?}");
         for (at, _) in text.match_indices("react-native run-android") {
+            let near = &text[at..(at + 220).min(text.len())];
             assert!(
-                text[at..].starts_with(&PINNED["npx ".len()..]),
-                "the {topic} guide has an unpinned run-android: {:?}",
-                &text[at..(at + 80).min(text.len())]
+                near.contains("--no-packager")
+                    && (near.contains("--device ") || near.contains("--deviceId ")),
+                "the {topic} guide has an unpinned run-android: {near:?}"
             );
         }
         assert!(
-            !text.contains("react-native run-ios"),
-            "the {topic} guide shows a run-ios command, which opens Simulator.app"
+            !text.contains("npx react-native run-ios"),
+            "the {topic} guide shows a run-ios command, which lists physical devices"
         );
+        if text.contains("react-native run-ios") {
+            assert!(
+                text.contains("Never use `react-native run-ios`"),
+                "the {topic} guide mentions run-ios without forbidding it"
+            );
+        }
+    }
+}
+
+/// Every guide example that installs on a device names a device: a Gradle `install`/`installDebug`
+/// under `hostler run --heavy` alone installs on every attached device, and a bare `adb` with no
+/// `-s` does the same. `--device` (or `adb -s`) makes the target explicit.
+fn unsafe_device_example(example: &str) -> bool {
+    // A `#` starts a shell comment; prose after it is not a command.
+    let command = example.split(" #").next().unwrap_or(example);
+    let command = command.trim();
+    if command.starts_with('#') || command.is_empty() {
+        return false;
+    }
+    let example = command.split_whitespace().collect::<Vec<_>>().join(" ");
+    let has_device = example.contains("--device");
+    let tokens: Vec<&str> = example.split_whitespace().collect();
+    let gradle_install = tokens.iter().enumerate().any(|(index, token)| {
+        token.contains("gradlew")
+            && tokens[index + 1..]
+                .iter()
+                .any(|next| next.contains("install"))
+    }) || example.contains("installDebug");
+    if gradle_install && !has_device {
+        return true;
+    }
+    let bare_adb = tokens.iter().enumerate().any(|(index, token)| {
+        let word =
+            token.trim_matches(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'));
+        if word != "adb" {
+            return false;
+        }
+        index == 0
+            || matches!(
+                tokens[index - 1],
+                "--" | "&&" | ";" | "|" | "||" | "(" | "{" | "then" | "do"
+            )
+    });
+    if bare_adb {
+        let has_serial = tokens
+            .iter()
+            .any(|token| *token == "-s" || token.starts_with("-s\"") || token.starts_with("-s'"));
+        if !has_serial && !has_device {
+            return true;
+        }
+    }
+    false
+}
+
+fn unsafe_device_examples(text: &str) -> Vec<String> {
+    let mut examples: Vec<String> = Vec::new();
+    let mut in_code = false;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("```") {
+            in_code = !in_code;
+            continue;
+        }
+        if in_code {
+            examples.push(trimmed.to_string());
+        } else {
+            for span in trimmed.split('`').skip(1).step_by(2) {
+                if span.starts_with("hostler ")
+                    || span.starts_with("npx ")
+                    || span.starts_with("./")
+                {
+                    examples.push(span.to_string());
+                }
+            }
+        }
+    }
+    examples
+        .into_iter()
+        .filter(|example| unsafe_device_example(example))
+        .map(|example| example.split_whitespace().collect::<Vec<_>>().join(" "))
+        .collect()
+}
+
+#[test]
+fn guides_never_show_an_unpinned_install_or_bare_adb_example() {
+    // The guard bites on the exact shape the review found, and on a bare adb install.
+    let bad_gradle =
+        "hostler run --heavy=android-build -- sh -c 'cd android && ./gradlew :app:installDebug'";
+    let bad_adb = "adb install app-debug.apk";
+    assert!(unsafe_device_example(bad_gradle));
+    assert!(unsafe_device_example(bad_adb));
+    // Named targets pass.
+    assert!(!unsafe_device_example(
+        "hostler run --heavy=gradle --device <alias> -- ./gradlew installDebug"
+    ));
+    assert!(!unsafe_device_example(
+        "hostler run --device auto:android -- adb shell getprop ro.product.model"
+    ));
+    assert!(!unsafe_device_example(
+        "adb -s \"$ANDROID_SERIAL\" install app-debug.apk"
+    ));
+    assert_eq!(
+        unsafe_device_examples(&format!("```sh\n{bad_gradle}\n```")),
+        [bad_gradle]
+    );
+    assert_eq!(
+        unsafe_device_examples(&format!("```sh\n{bad_adb}\n```")),
+        [bad_adb]
+    );
+
+    for entry in hostler::guide::TOPICS {
+        let bad = unsafe_device_examples(entry.text);
+        assert!(
+            bad.is_empty(),
+            "the {} guide has an install without a target: {bad:?}",
+            entry.name
+        );
+    }
+}
+
+/// Shell continuation lines joined, so a `hostler run … -- sh -c \` example is checked as one
+/// logical line.
+fn logical_lines(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut current = String::new();
+    for line in text.lines() {
+        let trimmed = line.trim_end();
+        if let Some(without) = trimmed.strip_suffix('\\') {
+            current.push_str(without);
+            current.push(' ');
+        } else {
+            current.push_str(trimmed);
+            out.push(std::mem::take(&mut current));
+        }
+    }
+    if !current.trim().is_empty() {
+        out.push(current);
+    }
+    out
+}
+
+/// `$ANDROID_SERIAL` or `$HOSTLER_DEVICE_*` names that appear outside single quotes in `line`.
+fn unquoted_lease_variables(line: &str) -> Vec<&'static str> {
+    let mut bad = Vec::new();
+    let mut in_single = false;
+    let bytes = line.as_bytes();
+    for (at, byte) in bytes.iter().enumerate() {
+        if *byte == b'\'' {
+            in_single = !in_single;
+            continue;
+        }
+        if in_single || *byte != b'$' {
+            continue;
+        }
+        let rest = &line[at..];
+        if rest.starts_with("$ANDROID_SERIAL") {
+            bad.push("$ANDROID_SERIAL");
+        } else if rest.starts_with("$HOSTLER_DEVICE_") {
+            bad.push("$HOSTLER_DEVICE_");
+        }
+    }
+    bad
+}
+
+/// Lines of a `hostler run … -- …` example that expand a lease variable in the parent shell.
+fn leaky_lease_variables(text: &str) -> Vec<String> {
+    let mut bad = Vec::new();
+    for line in logical_lines(text) {
+        let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !line.contains("hostler run ") || !line.contains(" -- ") {
+            continue;
+        }
+        if !unquoted_lease_variables(&line).is_empty() {
+            bad.push(line);
+        }
+    }
+    bad
+}
+
+/// HR-6: every `$ANDROID_SERIAL` / `$HOSTLER_DEVICE_*` in a `hostler run … --` example lives
+/// inside a single-quoted child shell, never expanded in the parent shell.
+#[test]
+fn guides_keep_lease_variables_in_single_quoted_child_shells() {
+    let bad = "hostler run --device pixel-9-emu -- agent-device open com.example.app --serial \"$ANDROID_SERIAL\"";
+    assert_eq!(unquoted_lease_variables(bad), ["$ANDROID_SERIAL"]);
+    assert!(!leaky_lease_variables(bad).is_empty());
+    let good = "hostler run --device pixel-9-emu -- sh -c 'test -n \"$ANDROID_SERIAL\" && agent-device open com.example.app --serial \"$ANDROID_SERIAL\"'";
+    assert!(unquoted_lease_variables(good).is_empty());
+    assert!(leaky_lease_variables(good).is_empty());
+    let continued = "hostler run --device iphone-air-sim -- sh -c \\\n  'xcodebuild -destination \"id=$HOSTLER_DEVICE_UDID\" build'";
+    assert!(leaky_lease_variables(continued).is_empty());
+    let bad_ios =
+        "hostler run --device iphone-air-sim -- xcrun simctl install \"$HOSTLER_DEVICE_UDID\" app";
+    assert!(!leaky_lease_variables(bad_ios).is_empty());
+
+    for entry in hostler::guide::TOPICS {
+        let bad = leaky_lease_variables(entry.text);
+        assert!(
+            bad.is_empty(),
+            "the {} guide expands a lease variable outside single quotes: {bad:?}",
+            entry.name
+        );
+    }
+    let block = hostler::init::docs::block_text(
+        &hostler::project::config::parse("[project]\nname = \"x\"\n").expect("a valid config"),
+        hostler::init::docs::Facts::default(),
+    );
+    assert!(
+        leaky_lease_variables(&block).is_empty(),
+        "the init docs block expands a lease variable outside single quotes: {block}"
+    );
+}
+
+/// A device selector in `hostler run --device …` / `hostler hold device …` / a runnable
+/// `hostler devices …` example is forbidden when it is automatic or a physical phone's alias.
+fn bad_device_selectors(example: &str) -> Vec<String> {
+    let tokens: Vec<&str> = example.split_whitespace().collect();
+    let mut selectors: Vec<String> = Vec::new();
+    for index in 0..tokens.len() {
+        if tokens[index] == "--device" {
+            if let Some(selector) = tokens.get(index + 1) {
+                selectors.push((*selector).to_string());
+            }
+        } else if let Some(selector) = tokens[index].strip_prefix("--device=") {
+            selectors.push(selector.to_string());
+        }
+        if tokens[index] == "hold"
+            && tokens.get(index + 1) == Some(&"device")
+            && let Some(selector) = tokens.get(index + 2)
+        {
+            selectors.push((*selector).to_string());
+        }
+    }
+    if tokens.first() == Some(&"hostler")
+        && tokens.get(1) == Some(&"devices")
+        && let Some(selector) = tokens.get(3)
+    {
+        let action = tokens.get(2).copied().unwrap_or("");
+        if matches!(
+            action,
+            "show" | "rename" | "note" | "remove" | "reserve" | "unreserve" | "installs"
+        ) {
+            selectors.push((*selector).to_string());
+        }
+    }
+    selectors
+        .into_iter()
+        .filter(|selector| {
+            selector == "auto"
+                || selector.starts_with("auto:")
+                || selector == "pixel-9"
+                || selector == "pixel_9"
+        })
+        .collect()
+}
+
+fn runnable_examples(text: &str) -> Vec<String> {
+    let mut examples = Vec::new();
+    let mut in_code = false;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("```") {
+            in_code = !in_code;
+            continue;
+        }
+        if in_code {
+            examples.push(trimmed.to_string());
+        } else {
+            for span in trimmed.split('`').skip(1).step_by(2) {
+                if span.starts_with("hostler ") {
+                    examples.push(span.to_string());
+                }
+            }
+        }
+    }
+    examples
+        .into_iter()
+        .map(|example| example.split_whitespace().collect::<Vec<_>>().join(" "))
+        .collect()
+}
+
+/// HR-7: every runnable agent example in the device, start and init guides names an emulator or
+/// simulator alias; `auto` and the physical `pixel-9` alias are reference text only.
+#[test]
+fn guides_use_named_emulator_or_simulator_aliases_in_device_actions() {
+    for bad in [
+        "hostler run --device auto:android -- adb shell getprop ro.product.model",
+        "hostler run --device auto:ios:simulator --boot -- true",
+        "hostler run --device pixel-9 -- ./gradlew connectedAndroidTest",
+        "hostler hold device pixel-9",
+        "hostler hold device auto:ios:simulator --boot",
+        "hostler devices show pixel-9 --json",
+    ] {
+        assert!(
+            !bad_device_selectors(bad).is_empty(),
+            "{bad:?} should be rejected"
+        );
+    }
+    for good in [
+        "hostler run --device pixel-9-emu -- ./gradlew connectedAndroidTest",
+        "hostler run --heavy=gradle --device pixel-9-emu --boot -- ./gradlew test",
+        "hostler run --device iphone-air-sim -- sh -c 'true'",
+        "hostler hold device pixel-9-emu --boot",
+        "hostler run --device <emulator-alias> -- <cmd>",
+        "hostler devices show pixel-9-emu --json",
+    ] {
+        assert!(
+            bad_device_selectors(good).is_empty(),
+            "{good:?} should be accepted"
+        );
+    }
+
+    // HR2-5: every topic, and the README's examples.
+    for entry in hostler::guide::TOPICS {
+        for example in runnable_examples(entry.text) {
+            let bad = bad_device_selectors(&example);
+            assert!(
+                bad.is_empty(),
+                "the {} guide's example uses {bad:?}: {example:?}",
+                entry.name
+            );
+        }
+    }
+    for example in runnable_examples(README) {
+        let bad = bad_device_selectors(&example);
+        assert!(
+            bad.is_empty(),
+            "the README's example uses {bad:?}: {example:?}"
+        );
+    }
+    let block = hostler::init::docs::block_text(
+        &hostler::project::config::parse("[project]\nname = \"x\"\n").expect("a valid config"),
+        hostler::init::docs::Facts::default(),
+    );
+    for example in runnable_examples(&block) {
+        let bad = bad_device_selectors(&example);
+        assert!(
+            bad.is_empty(),
+            "the init docs block uses {bad:?}: {example:?}"
+        );
+    }
+    assert!(!block.contains("auto:android"), "{block}");
+    assert!(!block.contains("pixel-9"), "{block}");
+}
+
+/// P8a: the ranges and React Native guidance, with the documented limits stated plainly.
+#[test]
+fn guides_cover_ranges_and_the_react_native_limits() {
+    let ranges = normalized(&topic_text("ranges"));
+    for needed in [
+        "[ranges.metro]",
+        "slots = [\"looky\", \"pulse\"]",
+        "hostler ranges ensure",
+        "hostler ranges --json",
+        "hostler ranges reassign",
+        "hostler ranges pool define",
+        "hostler ranges pool set ports",
+        "hostler ranges import",
+        "hostler ranges import --undo",
+        "hostler never writes your files",
+        "Never split an import manifest",
+        "stop the cut-over",
+        "An import that is too big means stopping the cut-over",
+        "installed Debug apps built",
+        "must be rebuilt",
+        "ports are retired",
+        "blocks are freed",
+        "range_pool_missing",
+        "range_exhausted",
+        "range_conflict",
+        "non-canonical one",
+        "cannot attribute such a session",
+        "Pruning and `--force` need the operator's explicit permission.",
+        "A direct service call without the person's confirmation is refused with \
+         `permission_denied`.",
+    ] {
+        assert!(ranges.contains(needed), "the ranges guide lacks {needed:?}");
+    }
+
+    let devices = normalized(&topic_text("devices"));
+    for needed in [
+        "Device work with fixed argv runs under `hostler run --device <alias> -- <cmd>`",
+        "For an agent's device actions, use a **named emulator or simulator alias**",
+        "never a physical phone's alias and never `auto`",
+        "Physical phones and `auto` selection are the operator's choice",
+        "Physical phones and `auto` selectors are reference only and the operator's choice",
+        "Typed text never goes through `hostler run`",
+        "A takeover then stops only the bound process",
+        "The build and the install are separate steps",
+        "hostler devices show --json pixel-9-emu",
+        "agent-device daemons are separate processes",
+        "about every 5 s",
+        "Claims always go to `$HOME/.agent-device/device-claims`",
+        "cannot stop work a daemon has already accepted",
+        "AGENT_DEVICE_STATE_DIR",
+        "$HOME/.agent-device/device-claims",
+        "Metro ports come from ranges",
+        "An install replaces another checkout's Debug build of the same package on that device, \
+         and with it the Metro port baked into that build",
+        "Set `E2E_TELEMETRY_DISABLED=1` for scratch, test and CI runs",
+        "HOSTLER_VIRTUAL_ONLY=1",
+        "never starts an adb server",
+        "refuses to boot an AVD",
+        "a deliberately spoofed device whose serial is exactly `emulator-<n>`",
+        "localhost:5555",
+        "small window in which an adb server dies",
+        "hostler run --heavy=ios-build --device iphone-air-sim --boot -- sh -c",
+        "xcodebuild",
+        "-destination \"id=$HOSTLER_DEVICE_UDID\"",
+        "hostler run --device iphone-air-sim -- sh -c",
+        "xcrun simctl install \"$HOSTLER_DEVICE_UDID\"",
+        "No Simulator.app window opens",
+        "Never use `react-native run-ios`, because it lists physical devices",
+        "about 2 minutes after the last claim",
+        "Each run releases its claim",
+        "npx react-native build-android --mode <mode> --active-arch-only",
+        "npx react-native run-android --device \"$ANDROID_SERIAL\" --binary-path <apk>",
+        "--active-arch-only",
+        "non-canonical one",
+        "cannot attribute such a session",
+        "agent-device takes a device by flags only: `--serial` on Android, `--udid` on iOS",
+        "hostler run --device pixel-9-emu --no-wait -- sh -c",
+        "test \"$HOSTLER_DEVICE_ID\" = \"$1\" && test -n \"$ANDROID_SERIAL\" && agent-device open com.example.app --serial \"$ANDROID_SERIAL\"",
+        "hostler run --device iphone-air-sim --no-wait -- sh -c",
+        "test \"$HOSTLER_DEVICE_UDID\" = \"$1\" && agent-device open com.example.app --udid \"$HOSTLER_DEVICE_UDID\"",
+        "A hold does not set `ANDROID_SERIAL` or `HOSTLER_DEVICE_*` in the parent shell",
+        "**A whole session under one hold** is for a **program that spawns agent-device itself**",
+        "`standing.state` is `mine` with that claim among `standing.claims`",
+        "Target **0.21.46** or newer",
+    ] {
+        assert!(
+            devices.contains(needed),
+            "the devices guide lacks {needed:?}"
+        );
+    }
+
+    let heavy = normalized(&topic_text("heavy"));
+    for needed in [
+        "--heavy=deps",
+        "--heavy=pods",
+        "--heavy=android-build",
+        "`ios-build`",
+        "`native-check`",
+        "android/gradlew",
+        "-p android",
+        "hostler run --heavy=pods -- sh -c 'cd ios && bundle exec pod install'",
+        "hostler run --heavy=android-build -- sh -c 'cd android && ./gradlew :app:assembleDebug'",
+    ] {
+        assert!(heavy.contains(needed), "the heavy guide lacks {needed:?}");
+    }
+
+    let doctor = normalized(&topic_text("doctor"));
+    for needed in [
+        "ToolStatus.virtual_only",
+        "set in this shell",
+        "unset `HOSTLER_VIRTUAL_ONLY` for the service and then restart it",
+    ] {
+        assert!(doctor.contains(needed), "the doctor guide lacks {needed:?}");
     }
 }
 
@@ -478,9 +975,9 @@ fn guide_covers_gradle_queues_secrets_and_device_tests() {
 
     let devices = normalized(&topic_text("devices"));
     for needed in [
-        "hostler run --heavy=gradle --device auto:android:physical --",
+        "hostler run --heavy=gradle --device pixel-9-emu --",
         ":<module>:connectedAndroidTest",
-        "hostler run --heavy=gradle --device auto:android:emulator --boot --",
+        "hostler run --heavy=gradle --device pixel-9-emu --boot --",
         ":<module>:connectedAndroidDeviceTest",
         "hostler does not install, uninstall, clear or change your app or its data",
         "the device is claimed first and stays yours while the run waits for the heavy slot",
@@ -992,9 +1489,10 @@ fn sandbox_ships_the_narrow_codex_rule() {
                     allowed.insert(format!("{command} {subcommand}"));
                 }
             }
-            // Plain `hostler queue` (P6 pilot F-14): a bare prefix, checked below against the
-            // prompt rule that covers every queue command that changes something.
-            (Item::Word(command), None) if command == "queue" => {
+            // Plain `hostler queue` (P6 pilot F-14) and `hostler ranges`: bare prefixes,
+            // checked below against the prompt rules that cover every command that changes
+            // something.
+            (Item::Word(command), None) if command == "queue" || command == "ranges" => {
                 allowed.insert(command.clone());
             }
             (Item::Word(command), None) => panic!("a bare {command} prefix: {pattern:?}"),
@@ -1002,17 +1500,24 @@ fn sandbox_ships_the_narrow_codex_rule() {
         }
     }
 
-    // The bare `queue` allow is narrow only with its prompt rule: every queue subcommand but
-    // `history` is prompted, so a new one is never allowed silently.
+    // The bare `queue` and `ranges` allows are narrow only with their prompt rules; every
+    // `workspace` allow likewise has its forget/prune prompt. A new subcommand is never allowed
+    // silently.
     let prompts = rules_deciding(RULE, "prompt");
-    assert_eq!(prompts.len(), 1, "{prompts:?}");
-    let Some(Item::List(prompted)) = prompts[0].get(2) else {
-        panic!("unexpected prompt rule {:?}", prompts[0]);
+    assert_eq!(prompts.len(), 3, "{prompts:?}");
+    let prompted_for = |command: &str| -> Vec<String> {
+        let found = prompts
+            .iter()
+            .find(|pattern| {
+                matches!(&pattern[0], Item::Word(word) if word == "hostler")
+                    && matches!(&pattern[1], Item::Word(word) if word == command)
+            })
+            .unwrap_or_else(|| panic!("no prompt rule for hostler {command}: {prompts:?}"));
+        let Some(Item::List(words)) = found.get(2) else {
+            panic!("unexpected prompt rule {found:?}");
+        };
+        words.clone()
     };
-    assert_eq!(
-        prompts[0][..2],
-        [Item::Word("hostler".into()), Item::Word("queue".into())]
-    );
     {
         use clap::CommandFactory;
         let root = hostler::cli::Cli::command();
@@ -1020,6 +1525,7 @@ fn sandbox_ships_the_narrow_codex_rule() {
             .get_subcommands()
             .find(|sub| sub.get_name() == "queue")
             .expect("queue is a command");
+        let prompted = prompted_for("queue");
         for sub in queue.get_subcommands() {
             let name = sub.get_name();
             if name == "help" {
@@ -1030,6 +1536,29 @@ fn sandbox_ships_the_narrow_codex_rule() {
                 "queue {name} is allowed without a prompt"
             );
         }
+        let ranges = root
+            .get_subcommands()
+            .find(|sub| sub.get_name() == "ranges")
+            .expect("ranges is a command");
+        let prompted = prompted_for("ranges");
+        for sub in ranges.get_subcommands() {
+            let name = sub.get_name();
+            if name == "help" {
+                continue;
+            }
+            assert!(
+                matches!(name, "ensure" | "list") || prompted.iter().any(|word| word == name),
+                "ranges {name} is allowed without a prompt"
+            );
+        }
+        for needed in ["reassign", "pool", "import"] {
+            assert!(
+                prompted.iter().any(|word| word == needed),
+                "ranges {needed} is not prompted"
+            );
+        }
+        let prompted = prompted_for("workspace");
+        assert_eq!(prompted, ["forget", "prune"], "{prompts:?}");
     }
 
     // The exact set Task 5 shipped (and the plan lists): a widening edit fails here.
@@ -1050,8 +1579,9 @@ fn sandbox_ships_the_narrow_codex_rule() {
         "devices tools",
         "service status",
         "service start",
-        // The whole `queue` command, its changes prompted (checked above).
+        // The whole `queue` and `ranges` commands, their changes prompted (checked above).
         "queue",
+        "ranges",
         "secret status",
         "secret list",
         "secret request",
@@ -1103,6 +1633,10 @@ fn sandbox_has_the_phrases_an_agent_needs() {
         "hostler run --heavy",
         "exit 78",
         "hostler guide recovery",
+        "hostler ranges",
+        "workspace forget",
+        "workspace prune",
+        "prompt rule",
     ] {
         assert!(text.contains(needed), "the sandbox guide lacks {needed:?}");
     }
@@ -1162,8 +1696,11 @@ fn recovery_names_every_error_code() {
         ErrorCode::BootFailed,
         ErrorCode::ToolMissing,
         ErrorCode::PermissionDenied,
+        ErrorCode::RangePoolMissing,
+        ErrorCode::RangeExhausted,
+        ErrorCode::RangeConflict,
     ];
-    assert_eq!(codes.len(), 37, "the contract has 37 error codes");
+    assert_eq!(codes.len(), 40, "the contract has 40 error codes");
     let text = normalized(&topic_text("recovery"));
     for code in codes {
         let value = serde_json::to_value(code).unwrap();
@@ -1212,7 +1749,7 @@ fn start_mentions_every_topic() {
 #[test]
 fn doctor_lists_every_check_id() {
     let text = normalized(&topic_text("doctor"));
-    assert_eq!(hostler::doctor::CHECK_IDS.len(), 23);
+    assert_eq!(hostler::doctor::CHECK_IDS.len(), 25);
     for id in hostler::doctor::CHECK_IDS {
         assert!(
             text.contains(&format!("`{id}`")),
@@ -1541,6 +2078,13 @@ fn codex_rule_matches_like_the_documented_policy() {
         "hostler account requests --json",
         "hostler project list",
         "hostler service start",
+        "hostler ranges",
+        "hostler ranges --json",
+        "hostler ranges list",
+        "hostler ranges ensure --json",
+        "hostler workspace",
+        "hostler workspace list --json",
+        "hostler workspace --lookup --json",
         // A prefix rule cannot exclude a flag (P4-L11): the force rule is the agent's to keep.
         "hostler hold screen --force --confirmation screen",
     ] {
@@ -1569,6 +2113,13 @@ fn codex_rule_matches_like_the_documented_policy() {
         "hostler queue stop x --force --confirmation x",
         "hostler devices add emulator-5554",
         "hostler devices remove pixel-9",
+        "hostler ranges reassign metro",
+        "hostler ranges pool set ports 12100-12999",
+        "hostler ranges pool define phones --kind block --from 1 --to 99 --size 10",
+        "hostler ranges import manifest.json",
+        "hostler ranges import --undo imp-1",
+        "hostler workspace forget abc --expect-id abc",
+        "hostler workspace prune --dry-run",
         "cd /tmp && hostler status",
         "hostler status | head",
         "HOSTLER_HOME=/x hostler status",
@@ -1618,7 +2169,7 @@ fn init_and_doctor_guides_have_the_p6_env_rules() {
         "Nor is a comment that holds a credential-shaped token",
         "`sk-`, `ghp_`, `gho_`, `xox`, `AKIA` or `glpat-`",
         "`share_inspection` is `incomplete`",
-        "`hostler hold device <alias|auto:android>`",
+        "`hostler hold device <emulator-alias>`",
         "`hostler run --heavy=gradle --device <alias> -- ./gradlew installDebug`",
     ] {
         assert!(init.contains(needed), "the init guide lacks {needed:?}");
@@ -1633,6 +2184,75 @@ fn init_and_doctor_guides_have_the_p6_env_rules() {
     ] {
         assert!(doctor.contains(needed), "the doctor guide lacks {needed:?}");
     }
+}
+
+/// HR2-12: the screen guide's hold recipe stops when the hold is not granted and releases it
+/// only after both commands.
+#[test]
+fn the_screen_hold_recipe_releases_after_both_commands() {
+    let screen = topic_text("screen");
+    let start = screen
+        .find("GRANT=$(hostler hold screen --json)")
+        .expect("the hold recipe");
+    let block = &screen[..start];
+    assert!(
+        block.trim_end().ends_with("set -e"),
+        "set -e first: {block}"
+    );
+    let recipe = &screen[start..start + screen[start..].find("```").unwrap()];
+    let first = recipe.find("hostler run --screen -- ./first").unwrap();
+    let second = recipe.find("hostler run --screen -- ./second").unwrap();
+    let release = recipe.find("hostler release \"$HOLD_ID\"").unwrap();
+    assert!(first < second && second < release, "{recipe}");
+    assert_eq!(recipe.matches("hostler release").count(), 1, "{recipe}");
+}
+
+/// HR2-8: every `hostler run` example that runs Gradle, in every topic and in the README, takes
+/// the heavy slot (`--heavy=gradle`, or a React Native label such as `android-build`), connected
+/// tests included: they share the Gradle daemon.
+#[test]
+fn every_gradle_example_is_queued_in_every_topic() {
+    let unqueued = |text: &str| -> Vec<String> {
+        let mut spans: Vec<String> = logical_lines(text);
+        for line in text.lines() {
+            spans.extend(
+                line.split('`')
+                    .skip(1)
+                    .step_by(2)
+                    .filter(|span| span.starts_with("hostler run"))
+                    .map(str::to_owned),
+            );
+        }
+        spans
+            .into_iter()
+            .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
+            .filter(|l| l.contains("hostler run ") && l.contains("gradlew"))
+            .filter(|l| !l.contains("--heavy"))
+            .collect()
+    };
+    assert_eq!(
+        unqueued("hostler run --device pixel-9-emu -- ./gradlew connectedAndroidTest"),
+        ["hostler run --device pixel-9-emu -- ./gradlew connectedAndroidTest"]
+    );
+    assert!(unqueued("hostler run --heavy=gradle --device x -- \\\n  ./gradlew test").is_empty());
+    for entry in hostler::guide::TOPICS {
+        let bad = unqueued(entry.text);
+        assert!(
+            bad.is_empty(),
+            "the {} guide runs Gradle unqueued: {bad:?}",
+            entry.name
+        );
+    }
+    let bad = unqueued(README);
+    assert!(bad.is_empty(), "the README runs Gradle unqueued: {bad:?}");
+    let start = normalized(&topic_text("start"));
+    assert!(
+        start.contains(
+            "**The exception is Gradle**: every Gradle command, a connected test \
+                        included, runs under `--heavy=gradle`"
+        ),
+        "{start}"
+    );
 }
 
 /// P6-L16 C-4: the heavy guide's "do not wrap quick commands" rule applies outside build tools,

@@ -570,6 +570,116 @@ pub struct WorkspaceInfo {
     pub last_seen_ms: i64,
 }
 
+/// One row of `workspace.list` (P8a H1a-2): a `WorkspaceInfo`'s fields, flat, plus the
+/// workspace's own range allocations (`[]` when it has none). Resolve and lookup answer the bare
+/// `WorkspaceInfo`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct WorkspaceListItem {
+    pub id: String,
+    pub project_id: String,
+    pub path: String,
+    pub outcome: WorkspaceOutcome,
+    pub project_repointed: bool,
+    pub note: Option<String>,
+    pub last_seen_ms: i64,
+    /// This workspace's allocations only.
+    pub allocations: Vec<crate::contract::ranges::RangeAllocation>,
+}
+
+impl WorkspaceListItem {
+    pub fn new(
+        info: WorkspaceInfo,
+        allocations: Vec<crate::contract::ranges::RangeAllocation>,
+    ) -> WorkspaceListItem {
+        WorkspaceListItem {
+            id: info.id,
+            project_id: info.project_id,
+            path: info.path,
+            outcome: info.outcome,
+            project_repointed: info.project_repointed,
+            note: info.note,
+            last_seen_ms: info.last_seen_ms,
+            allocations,
+        }
+    }
+}
+
+/// `workspace.lookup` (P8a, plan "Design / Workspaces"): the checkout root, as
+/// `workspace.resolve` sends it. The service runs `resolve`'s identification **without writing**
+/// anything (no registration, no id file, no declarations).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct WorkspaceLookupQuery {
+    pub project: ProjectRef,
+    /// As in `WorkspaceResolve::root`.
+    pub root: String,
+}
+
+/// `workspace.lookup`'s answer: `None` for an unregistered, copied, stale or forgotten
+/// checkout. Every read that needs "this workspace" (`devices list|show`, `ranges`, human
+/// `status`) uses it; no CLI path sends a raw id read from the id file.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct WorkspaceLookup {
+    pub workspace: Option<WorkspaceInfo>,
+}
+
+/// `workspace.forget` (P8a): one transaction, refused while anything of the workspace is live.
+/// `target`: the workspace's path or id; `expect_id`: the id the caller saw. A path that exists
+/// or cannot be read needs `person` (set by the CLI after its terminal check); an agent forgets
+/// a path known to be gone, by id.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct WorkspaceForget {
+    pub target: String,
+    pub expect_id: String,
+    /// Drops the workspace's reservations (each is named in the answer) instead of refusing.
+    pub drop_reservations: bool,
+    pub person: bool,
+}
+
+/// `workspace.forget`'s answer: the workspace is recorded as forgotten (its id never comes
+/// back), its ports retired and its blocks freed; history is kept.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct WorkspaceForgotten {
+    pub workspace_id: String,
+    pub path: String,
+    pub dropped_reservations: Vec<ResourceId>,
+    /// The allocations it had: ports retired, blocks freed.
+    pub released: Vec<crate::contract::ranges::RangeAllocation>,
+}
+
+/// `workspace.prune` (P8a): forgets the project's workspaces whose path is known to be gone (an
+/// unreadable path counts as present). An agent runs it only with the operator's permission.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct WorkspacePrune {
+    pub project: ProjectRef,
+    /// Lists what it would forget, and forgets nothing.
+    pub dry_run: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct WorkspacePruneOutcome {
+    pub dry_run: bool,
+    /// Forgotten (with `dry_run`: would be).
+    pub forgotten: Vec<WorkspaceForgotten>,
+    /// Gone workspaces whose forget was refused; never forced.
+    pub refused: Vec<WorkspacePruneRefusal>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct WorkspacePruneRefusal {
+    pub workspace_id: String,
+    pub path: String,
+    /// Names each live item (a lease, a hold, a waiting request, …).
+    pub reason: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct Overview {

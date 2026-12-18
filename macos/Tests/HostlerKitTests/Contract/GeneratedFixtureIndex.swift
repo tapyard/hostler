@@ -44,6 +44,11 @@ let contractFixtureNames: [String] = [
     "answer.ProofGrant.json",
     "answer.QueueSnapshot.json",
     "answer.QueueStopOutcome.json",
+    "answer.RangeAllocationList.json",
+    "answer.RangeImportRecord.json",
+    "answer.RangePoolOutcome.json",
+    "answer.RangeReassignOutcome.json",
+    "answer.RangesView.json",
     "answer.ReleaseOutcome.json",
     "answer.Removed.json",
     "answer.RequestsSnapshot.json",
@@ -63,8 +68,11 @@ let contractFixtureNames: [String] = [
     "answer.UnlockOutcome.json",
     "answer.Unshared.json",
     "answer.UpdateStatus.json",
+    "answer.WorkspaceForgotten.json",
     "answer.WorkspaceInfo.json",
-    "answer.WorkspaceInfoList.json",
+    "answer.WorkspaceListItemList.json",
+    "answer.WorkspaceLookup.json",
+    "answer.WorkspacePruneOutcome.json",
     "envelope.Claim.json",
     "envelope.DoctorReport.json",
     "envelope.Overview.json",
@@ -94,6 +102,9 @@ let contractFixtureNames: [String] = [
     "error.proof_required.json",
     "error.queue_busy.json",
     "error.queue_timeout.json",
+    "error.range_conflict.json",
+    "error.range_exhausted.json",
+    "error.range_pool_missing.json",
     "error.request_timeout.json",
     "error.resource_in_use.json",
     "error.secret_exists.json",
@@ -185,6 +196,14 @@ let contractFixtureNames: [String] = [
     "request.queue.history.json",
     "request.queue.set_capacity.json",
     "request.queue.snapshot.json",
+    "request.ranges.ensure.json",
+    "request.ranges.import.json",
+    "request.ranges.import_undo.json",
+    "request.ranges.list.json",
+    "request.ranges.pool_define.json",
+    "request.ranges.pool_set.json",
+    "request.ranges.reassign.json",
+    "request.ranges.show.json",
     "request.requests.snapshot.json",
     "request.secret.decline.json",
     "request.secret.import.json",
@@ -211,7 +230,10 @@ let contractFixtureNames: [String] = [
     "request.service.status.json",
     "request.service.update_check.json",
     "request.status.overview.json",
+    "request.workspace.forget.json",
     "request.workspace.list.json",
+    "request.workspace.lookup.json",
+    "request.workspace.prune.json",
     "request.workspace.resolve.json",
     "value.AcquireOutcome.1.json",
     "value.AcquireOutcome.2.json",
@@ -229,6 +251,11 @@ let contractFixtureNames: [String] = [
     "value.Purpose.1.json",
     "value.ReadingUInt8.1.json",
     "value.ReadingUInt8.2.json",
+    "value.StandingState.1.json",
+    "value.StandingState.2.json",
+    "value.StandingState.3.json",
+    "value.StandingState.4.json",
+    "value.StandingState.5.json",
     "value.StopEvidence.1.json",
     "value.StopEvidence.2.json",
 ]
@@ -273,6 +300,11 @@ func reencodeContractFixture(_ name: String, _ data: Data) throws -> Data? {
     case "answer.ProofGrant.json": try reencode(ProofGrant.self, data)
     case "answer.QueueSnapshot.json": try reencode(QueueSnapshot.self, data)
     case "answer.QueueStopOutcome.json": try reencode(QueueStopOutcome.self, data)
+    case "answer.RangeAllocationList.json": try reencode([RangeAllocation].self, data)
+    case "answer.RangeImportRecord.json": try reencode(RangeImportRecord.self, data)
+    case "answer.RangePoolOutcome.json": try reencode(RangePoolOutcome.self, data)
+    case "answer.RangeReassignOutcome.json": try reencode(RangeReassignOutcome.self, data)
+    case "answer.RangesView.json": try reencode(RangesView.self, data)
     case "answer.ReleaseOutcome.json": try reencode(ReleaseOutcome.self, data)
     case "answer.Removed.json": try reencode(Removed.self, data)
     case "answer.RequestsSnapshot.json": try reencode(RequestsSnapshot.self, data)
@@ -292,8 +324,11 @@ func reencodeContractFixture(_ name: String, _ data: Data) throws -> Data? {
     case "answer.UnlockOutcome.json": try reencode(UnlockOutcome.self, data)
     case "answer.Unshared.json": try reencode(Unshared.self, data)
     case "answer.UpdateStatus.json": try reencode(UpdateStatus.self, data)
+    case "answer.WorkspaceForgotten.json": try reencode(WorkspaceForgotten.self, data)
     case "answer.WorkspaceInfo.json": try reencode(WorkspaceInfo.self, data)
-    case "answer.WorkspaceInfoList.json": try reencode([WorkspaceInfo].self, data)
+    case "answer.WorkspaceListItemList.json": try reencode([WorkspaceListItem].self, data)
+    case "answer.WorkspaceLookup.json": try reencode(WorkspaceLookup.self, data)
+    case "answer.WorkspacePruneOutcome.json": try reencode(WorkspacePruneOutcome.self, data)
     case "envelope.Claim.json": try reencode(Envelope<Claim>.self, data)
     case "envelope.DoctorReport.json": try reencode(Envelope<DoctorReport>.self, data)
     case "envelope.Overview.json": try reencode(Envelope<Overview>.self, data)
@@ -323,6 +358,9 @@ func reencodeContractFixture(_ name: String, _ data: Data) throws -> Data? {
     case "error.proof_required.json": try reencode(HostlerError.self, data)
     case "error.queue_busy.json": try reencode(HostlerError.self, data)
     case "error.queue_timeout.json": try reencode(HostlerError.self, data)
+    case "error.range_conflict.json": try reencode(HostlerError.self, data)
+    case "error.range_exhausted.json": try reencode(HostlerError.self, data)
+    case "error.range_pool_missing.json": try reencode(HostlerError.self, data)
     case "error.request_timeout.json": try reencode(HostlerError.self, data)
     case "error.resource_in_use.json": try reencode(HostlerError.self, data)
     case "error.secret_exists.json": try reencode(HostlerError.self, data)
@@ -357,6 +395,11 @@ func reencodeContractFixture(_ name: String, _ data: Data) throws -> Data? {
     case "value.Purpose.1.json": try reencode(Purpose.self, data)
     case "value.ReadingUInt8.1.json": try reencode(ReadingUInt8.self, data)
     case "value.ReadingUInt8.2.json": try reencode(ReadingUInt8.self, data)
+    case "value.StandingState.1.json": try reencode(StandingState.self, data)
+    case "value.StandingState.2.json": try reencode(StandingState.self, data)
+    case "value.StandingState.3.json": try reencode(StandingState.self, data)
+    case "value.StandingState.4.json": try reencode(StandingState.self, data)
+    case "value.StandingState.5.json": try reencode(StandingState.self, data)
     case "value.StopEvidence.1.json": try reencode(StopEvidence.self, data)
     case "value.StopEvidence.2.json": try reencode(StopEvidence.self, data)
     default: nil

@@ -1,0 +1,30 @@
+{
+  "dropped_reservations": [
+    "device:android:SERIAL0001"
+  ],
+  "path": "/work/gone",
+  "released": [
+    {
+      "allocated_at_ms": 1000,
+      "generation": 1,
+      "import_id": null,
+      "pool": "ports",
+      "range": "metro",
+      "slots": [
+        {
+          "last": null,
+          "slot": "app",
+          "value": "12100"
+        },
+        {
+          "last": null,
+          "slot": "admin",
+          "value": "12101"
+        }
+      ],
+      "workspace_id": "ws-2",
+      "workspace_path": "/work/gone"
+    }
+  ],
+  "workspace_id": "ws-2"
+}

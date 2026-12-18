@@ -49,12 +49,13 @@ impl Home {
                 c.env_remove(&*name);
             }
         }
-        // A ledger that does not exist: this machine's real rn-looky work must not block tests.
+        // P8 H0a: a suite run inside a virtual-only scratch shell must not hide the fake phones.
+        // Debug builds only: a release service ignores the fake tools and finds the real ones, so
+        // there an inherited flag stays.
+        if cfg!(debug_assertions) {
+            c.env_remove("HOSTLER_VIRTUAL_ONLY");
+        }
         c.env("HOSTLER_HOME", &self.home)
-            .env(
-                "HOSTLER_LOOKY_LEDGER",
-                self.home.join("no-looky-ledger.json"),
-            )
             .env("HOSTLER_TEST_FAST_KDF", "1")
             // L58: the service stops when this test process is gone, not only on `Drop`.
             .env("HOSTLER_TEST_OWNER_PID", std::process::id().to_string())

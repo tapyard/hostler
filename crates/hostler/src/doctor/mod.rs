@@ -54,6 +54,10 @@ pub struct DoctorEnv {
     pub registered_exe: ExeLookup,
     /// D-Q2: `manager::is_dev_build(exe)`; an automatic install never registers a dev build.
     pub dev_build: bool,
+    /// Whether this doctor process's own shell has `HOSTLER_VIRTUAL_ONLY=1`. The service's
+    /// `ToolStatus.virtual_only` is the authority for what the service reads; this only warns
+    /// that a service started from this shell would inherit the variable.
+    pub virtual_only_env: bool,
 }
 
 impl DoctorEnv {
@@ -72,6 +76,8 @@ impl DoctorEnv {
         let exe = std::env::current_exe().map_err(|e| setup_failed(e.into()))?;
         let registered_exe: ExeLookup = Arc::new(manager::registered_exe);
         let dev_build = manager::is_dev_build(&exe);
+        let virtual_only_env =
+            std::env::var_os("HOSTLER_VIRTUAL_ONLY").is_some_and(|value| value == "1");
         Ok(DoctorEnv {
             paths,
             paths_error,
@@ -79,6 +85,7 @@ impl DoctorEnv {
             exe,
             registered_exe,
             dev_build,
+            virtual_only_env,
         })
     }
 }
@@ -151,6 +158,7 @@ pub const CHECK_IDS: &[&str] = &[
     "project.approved",
     "project.docs",
     "project.device_rules",
+    "project.ranges",
     "secrets.required.<NAME>",
     "accounts.required.<NAME>",
     "tools.adb",
@@ -159,6 +167,7 @@ pub const CHECK_IDS: &[&str] = &[
     "tools.ideviceinfo",
     "tools.agent_device",
     "tools.problem.<n>",
+    "tools.virtual_only",
     "claims.workspace",
     "workspace.registered",
 ];
@@ -174,6 +183,9 @@ pub enum FixAction {
     Restart,
     /// The hostler block in the agent docs, and nothing else.
     DocsBlock,
+    /// `hostler ranges ensure`: allocates this checkout's declared ranges (only when every
+    /// named pool exists).
+    RangesEnsure,
 }
 
 /// Runs doctor on this machine.
@@ -188,7 +200,7 @@ pub async fn run(opts: DoctorOptions) -> Result<DoctorReport, HostlerError> {
 /// needs `MUTATING_BUDGET` left; the docs block needs only the fix window.
 fn may_start(action: FixAction, now: Instant, deadline: Instant) -> bool {
     match action {
-        FixAction::DocsBlock => now + RECHECK_RESERVE < deadline,
+        FixAction::DocsBlock | FixAction::RangesEnsure => now + RECHECK_RESERVE < deadline,
         FixAction::Install(_) | FixAction::Start | FixAction::Restart => {
             deadline.saturating_duration_since(now) >= MUTATING_BUDGET
         }
@@ -306,6 +318,8 @@ mod tests {
         }
         assert!(may_start(FixAction::DocsBlock, now, at(5)));
         assert!(!may_start(FixAction::DocsBlock, now, at(4)));
+        assert!(may_start(FixAction::RangesEnsure, now, at(5)));
+        assert!(!may_start(FixAction::RangesEnsure, now, at(4)));
     }
 
     #[test]

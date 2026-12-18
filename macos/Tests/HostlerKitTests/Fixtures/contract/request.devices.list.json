@@ -2,6 +2,7 @@
   "id": 54,
   "method": "devices.list",
   "params": {
-    "all": true
+    "all": true,
+    "workspace_id": "ws-1"
   }
 }

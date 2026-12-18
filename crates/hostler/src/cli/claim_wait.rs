@@ -196,7 +196,13 @@ async fn recheck_busy(
 /// `agent-device sessions unknown: {reason}`'s reason, when the service says the sessions
 /// cannot be read (`devices.list`'s `ToolStatus`); `None` when they can, or no answer.
 async fn sessions_unknown_in(io: &mut impl ClaimsIo) -> Option<String> {
-    let value = io.call(Request::DevicesList { all: false }).await.ok()?;
+    let value = io
+        .call(Request::DevicesList {
+            all: false,
+            workspace_id: None,
+        })
+        .await
+        .ok()?;
     let tools = value.get("tools")?;
     if tools.get("sessions_known").and_then(Value::as_bool) != Some(false) {
         return None;

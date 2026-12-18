@@ -114,6 +114,65 @@ pub struct DeviceInfo {
     pub checking_sessions: bool,
     pub first_seen_ms: i64,
     pub last_seen_ms: i64,
+    /// P8a: the device's standing for the caller's workspace: present only when a
+    /// `devices.list` / `devices.show` carried a validated `workspace_id`. Absent from
+    /// `devices.changed` broadcasts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standing: Option<WorkspaceStanding>,
+    /// P8a: Android `ro.product.manufacturer`; "Apple" for iOS. `None` when not read yet.
+    pub manufacturer: Option<String>,
+    /// P8a: the remembered **wireless** endpoints (`ip:port`, mDNS names; never a USB serial) of
+    /// a disconnected Android device.
+    pub endpoints: Vec<String>,
+}
+
+/// P8a: where a device stands for the caller's workspace.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum StandingState {
+    /// No live claim and no reservation by another workspace.
+    Free,
+    /// The caller's workspace holds or reserves it, and no other workspace does.
+    Mine,
+    /// Another workspace holds or reserves it.
+    Foreign,
+    /// Not grantable to another workspace until a fresh agent-device read (L52).
+    Checking,
+    /// hostler cannot tell (agent-device's status unreadable).
+    Unknown,
+    /// A takeover of it is in progress.
+    TakingOver,
+}
+
+/// A workspace named in a standing.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct StandingWorkspace {
+    pub workspace_id: String,
+    pub workspace_path: String,
+}
+
+/// One live claim on the device.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct StandingClaim {
+    pub claim_id: String,
+    pub kind: super::claims::ClaimKind,
+    pub workspace_id: String,
+    pub workspace_path: String,
+    pub holder_pid: Option<u32>,
+    pub since_ms: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct WorkspaceStanding {
+    pub state: StandingState,
+    pub claims: Vec<StandingClaim>,
+    pub reserved_by: Option<StandingWorkspace>,
+    /// Requests waiting for the device.
+    pub waiting: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -152,6 +211,9 @@ pub struct ToolStatus {
     #[serde(default)]
     pub sessions_reason: Option<String>,
     pub problems: Vec<String>,
+    /// P8a: `HOSTLER_VIRTUAL_ONLY=1`: physical devices are not read (emulators and simulators
+    /// only).
+    pub virtual_only: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -387,7 +449,7 @@ pub mod errors {
             MissingTool::Adb => ("adb", "hostler devices tools --detect, or set ANDROID_HOME"),
             MissingTool::AgentDevice => (
                 "agent-device",
-                "install it globally (npm i -g agent-device@0.21.36), or point at a project's \
+                "install it globally (npm i -g agent-device@0.21.46), or point at a project's \
                  copy: hostler devices tools --agent-device \
                  <checkout>/node_modules/agent-device/bin/agent-device.mjs",
             ),
@@ -493,6 +555,46 @@ pub(crate) mod fixtures {
             checking_sessions: true,
             first_seen_ms: 1_000,
             last_seen_ms: 5_000,
+            standing: None,
+            manufacturer: Some("Google".into()),
+            endpoints: vec!["192.0.2.10:5555".into()],
+        }
+    }
+
+    pub fn standing() -> WorkspaceStanding {
+        WorkspaceStanding {
+            state: StandingState::Mine,
+            claims: vec![StandingClaim {
+                claim_id: "c1".into(),
+                kind: crate::contract::claims::ClaimKind::Hold,
+                workspace_id: "ws-1".into(),
+                workspace_path: "/work/app".into(),
+                holder_pid: Some(42),
+                since_ms: 4_000,
+            }],
+            reserved_by: Some(StandingWorkspace {
+                workspace_id: "ws-1".into(),
+                workspace_path: "/work/app".into(),
+            }),
+            waiting: 1,
+        }
+    }
+
+    /// A device as `devices.list|show` answer it for a validated `workspace_id` (H1a-8): with its
+    /// standing. `info()` and `snapshot()` are context-free (no standing), as every broadcast
+    /// and every bare `DeviceInfo` answer.
+    pub fn info_for_workspace() -> DeviceInfo {
+        DeviceInfo {
+            standing: Some(standing()),
+            ..info()
+        }
+    }
+
+    /// `devices.list { workspace_id: Some(..) }`'s answer.
+    pub fn snapshot_for_workspace() -> DevicesSnapshot {
+        DevicesSnapshot {
+            devices: vec![info_for_workspace()],
+            ..snapshot()
         }
     }
 
@@ -524,6 +626,7 @@ pub(crate) mod fixtures {
                 sessions_last_good_ms: Some(4_500),
                 sessions_reason: None,
                 problems: vec!["another adb (version 41) owns the adb server".into()],
+                virtual_only: false,
             },
             at_ms: 5_000,
         }
@@ -694,6 +797,7 @@ mod tests {
             "sessions_known": true,
             "sessions_last_good_ms": null,
             "problems": [],
+            "virtual_only": false,
         });
         let tools: ToolStatus = serde_json::from_value(old_tools).unwrap();
         assert_eq!(tools.sessions_reason, None);
@@ -769,7 +873,7 @@ mod tests {
         assert_eq!(
             e.recovery.as_deref(),
             Some(
-                "install it globally (npm i -g agent-device@0.21.36), or point at a project's \
+                "install it globally (npm i -g agent-device@0.21.46), or point at a project's \
                  copy: hostler devices tools --agent-device \
                  <checkout>/node_modules/agent-device/bin/agent-device.mjs"
             )

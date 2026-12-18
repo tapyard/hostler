@@ -4,11 +4,9 @@ pub mod config;
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde_json::json;
 
-use crate::cli::output::errln;
 use crate::contract::secrets::ProjectRef;
 use crate::contract::{ErrorCode, HostlerError};
 
@@ -156,14 +154,23 @@ pub fn default_name(common_dir: &Path) -> String {
         .collect()
 }
 
-/// Resolves the cwd's project and reads its `hostler.toml`.
-pub fn current(cwd: &Path) -> Result<Current, HostlerError> {
+/// The cwd's checkout from its git layout alone, never `hostler.toml` (P8a H1c-2-1): its root,
+/// git dir and common dir checked lossless **before** any string conversion, as the service's
+/// locator checks them (H2-5). The one config-free entry the CLI's optional reads (a device
+/// standing, human status) and `current` share.
+pub fn checkout_lossless(cwd: &Path) -> Result<Checkout, HostlerError> {
     let checkout = find_checkout(cwd)?;
     // The string is the project's persistent identity: a lossy conversion would merge checkouts.
     check_lossless(&checkout.common_dir)?;
     check_lossless(&checkout.workspace_root)?;
+    check_lossless(&checkout.git_dir)?;
+    Ok(checkout)
+}
+
+/// Resolves the cwd's project and reads its `hostler.toml`.
+pub fn current(cwd: &Path) -> Result<Current, HostlerError> {
+    let checkout = checkout_lossless(cwd)?;
     let config = config::load(&checkout.workspace_root)?;
-    warn_reserved(config.as_ref());
     let name = config
         .as_ref()
         .and_then(|config| config.name.clone())
@@ -177,27 +184,6 @@ pub fn current(cwd: &Path) -> Result<Current, HostlerError> {
         config,
         project,
     })
-}
-
-/// `[ranges]` is stage 2 (L73: nothing to be compatible with); tell a person once per command.
-fn warn_reserved(config: Option<&config::ProjectConfig>) {
-    static WARNED: AtomicBool = AtomicBool::new(false);
-    if let Some(note) = reserve_note(config, &WARNED) {
-        errln!("{note}");
-    }
-}
-
-/// The note itself: at most one line per process, whatever `current()` was called for.
-fn reserve_note(
-    config: Option<&config::ProjectConfig>,
-    warned: &AtomicBool,
-) -> Option<&'static str> {
-    let reserved = config.is_some_and(|config| config.ranges_present);
-    if reserved && !warned.swap(true, Ordering::Relaxed) {
-        Some("[hostler] hostler.toml: [ranges] is reserved for a later hostler version")
-    } else {
-        None
-    }
 }
 
 fn unresolved(cwd: &Path, detail: String) -> HostlerError {
@@ -260,7 +246,7 @@ fn resolve_common_dir(git_dir: &Path, cwd: &Path) -> Result<PathBuf, HostlerErro
 
 /// The project identity must exist in the contract's `String`; `display_path` only strips the
 /// Windows verbatim prefix, so a UTF-8 path stays distinct from every other one.
-fn check_lossless(path: &Path) -> Result<(), HostlerError> {
+pub(crate) fn check_lossless(path: &Path) -> Result<(), HostlerError> {
     if path.to_str().is_some() {
         return Ok(());
     }
@@ -315,23 +301,5 @@ mod tests {
         let dir = tempdir().unwrap();
         let error = find_checkout(&dir.path().join("missing")).unwrap_err();
         assert_eq!(error.code, ErrorCode::NotInProject);
-    }
-
-    /// The `[ranges]` note: once per process, and only for a config that holds the table.
-    #[test]
-    fn ranges_is_reserved_and_warned_once() {
-        let mut config = config::ProjectConfig::default();
-        let warned = AtomicBool::new(false);
-        // A config without `[ranges]` never notes it, and does not use up the one note.
-        assert_eq!(reserve_note(Some(&config), &warned), None);
-        assert_eq!(reserve_note(None, &warned), None);
-        assert!(!warned.load(Ordering::Relaxed));
-
-        config.ranges_present = true;
-        assert_eq!(
-            reserve_note(Some(&config), &warned),
-            Some("[hostler] hostler.toml: [ranges] is reserved for a later hostler version")
-        );
-        assert_eq!(reserve_note(Some(&config), &warned), None);
     }
 }

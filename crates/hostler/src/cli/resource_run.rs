@@ -433,6 +433,7 @@ pub(crate) async fn device_end(
         .call(Request::DevicesShow {
             device: claim.resource.id.0.clone(),
             fresh_sessions: true,
+            workspace_id: None,
         })
         .await;
     let (unknown, detail) = match shown {

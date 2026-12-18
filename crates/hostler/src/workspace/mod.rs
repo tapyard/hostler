@@ -63,6 +63,28 @@ pub enum Identification {
 /// `gitdir` back-pointer must name this root's `.git` (a copied worktree shares the original's
 /// git dir and would otherwise write its id into the original).
 pub fn git_dir_for(root: &Path) -> Result<(Checkout, PathBuf), HostlerError> {
+    let (checkout, git_dir, canonical_root, is_worktree) = locate(root)?;
+    if is_worktree {
+        check_back_pointer(&git_dir, &canonical_root)?;
+    }
+    Ok((checkout, git_dir))
+}
+
+/// `git_dir_for` for `workspace.lookup` (P8a): a worktree whose `gitdir` back-pointer does not
+/// name this root (a copied worktree, or one whose pointer cannot be read) is `None`, not an
+/// error: lookup answers `null` for a copy. Every other problem is the same error as
+/// `git_dir_for`'s.
+pub fn git_dir_for_lookup(root: &Path) -> Result<Option<(Checkout, PathBuf)>, HostlerError> {
+    let (checkout, git_dir, canonical_root, is_worktree) = locate(root)?;
+    if is_worktree && check_back_pointer(&git_dir, &canonical_root).is_err() {
+        return Ok(None);
+    }
+    Ok(Some((checkout, git_dir)))
+}
+
+/// The checkout, its git dir, its canonical root and whether it is a linked worktree; the
+/// back-pointer is not checked yet.
+fn locate(root: &Path) -> Result<(Checkout, PathBuf, PathBuf, bool), HostlerError> {
     // A file is never a checkout. Said here, the same on every system: the walk below would
     // otherwise reach the enclosing checkout on Windows (`<file>\.git` is "not found" there)
     // and call the file a subdirectory, but stop on Unix (`ENOTDIR`).
@@ -101,10 +123,25 @@ pub fn git_dir_for(root: &Path) -> Result<(Checkout, PathBuf), HostlerError> {
             display_path(&git_dir)
         )));
     }
-    if is_worktree {
-        check_back_pointer(&git_dir, &canonical_root)?;
+    // H2-5: the store keeps these as strings; a lossy conversion would record another path than
+    // the checkout's (the CLI checks the same in `project::current`, a direct request did not).
+    for path in [&canonical_root, &git_dir, &checkout.common_dir] {
+        check_lossless(path)?;
     }
-    Ok((checkout, git_dir))
+    Ok((checkout, git_dir, canonical_root, is_worktree))
+}
+
+/// The refusal `project::current` gives for a path that is not valid UTF-8: hostler keeps
+/// checkouts apart by their exact path, which the contract carries as a `String`.
+fn check_lossless(path: &Path) -> Result<(), HostlerError> {
+    match path.to_str() {
+        Some(_) => Ok(()),
+        None => Err(not_in_project(format!(
+            "the checkout path {} is not valid UTF-8; hostler keeps checkouts apart by their \
+             exact path",
+            display_path(path)
+        ))),
+    }
 }
 
 /// `gitdir` names `<root>/.git`, relative to the git dir when git wrote it that way
@@ -394,6 +431,35 @@ pub fn identify(
     // The store row's path is gone, or no longer reads this id: this is that checkout, moved. A
     // second copy resolving later meets the branch above.
     keep(row.id, WorkspaceOutcome::Moved, old_project_follows)
+}
+
+/// `workspace.lookup`'s decision (P8a, plan "Design / Workspaces"): the registered workspace
+/// this checkout is, or `None`. It reads what `identify` reads and writes nothing, and it
+/// answers only when `identify` would keep the id with nothing to record — the `Known` case:
+/// - no id file → `None` (unregistered);
+/// - a forgotten id → `None` (`forgotten`; a resolve gives the checkout a new id);
+/// - no store row for the id → `None` (a lost store: a resolve would register it again);
+/// - a row at another path → `None` (a copy, or a moved checkout not resolved since: stale);
+/// - a row with another git dir → `None` (a checkout that shares its git dir, T2-1);
+/// - a row of another project than the one registered at this checkout's common dir
+///   (`project_id`; `None` when no project is registered there) → `None` (stale).
+pub fn look_up(
+    file: Option<&IdFile>,
+    root: &Path,
+    git_dir: &Path,
+    project_id: Option<&str>,
+    row: Option<&Known>,
+    forgotten: bool,
+) -> Option<String> {
+    let file = file?;
+    if forgotten {
+        return None;
+    }
+    let row = row.filter(|row| row.id == file.id)?;
+    (same_path(&row.path, root)
+        && same_git_dir(&row.git_dir, git_dir)
+        && project_id == Some(row.project_id.as_str()))
+    .then(|| row.id.clone())
 }
 
 fn row_still_reads_this_id(row: &Known) -> bool {

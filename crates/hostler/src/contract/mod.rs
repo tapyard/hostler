@@ -12,6 +12,7 @@ pub mod machines;
 pub mod methods;
 pub mod process;
 pub mod projects;
+pub mod ranges;
 pub mod secrets;
 #[cfg(test)]
 mod swift;
@@ -21,7 +22,7 @@ pub mod wire;
 
 use serde::{Deserialize, Serialize};
 
-pub const CONTRACT_VERSION: u32 = 8;
+pub const CONTRACT_VERSION: u32 = 9;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
@@ -86,6 +87,14 @@ pub enum ErrorCode {
     /// P7: a power action could not be sent (the machine did not answer, or its command
     /// failed). Recovery `hostler machines show <name>`.
     PowerFailed,
+    /// P8a: a declared range names a pool this machine has not defined (no default ports
+    /// pool). Recovery: the person's `hostler ranges pool set ports <A-B>` or `pool define`.
+    RangePoolMissing,
+    /// P8a: no value is left in the pool. Recovery: a wider pool (ports are never reissued).
+    RangeExhausted,
+    /// P8a: a pool conflict, changed slots, an import refused or an undo refused; details
+    /// `{problems}` name each item.
+    RangeConflict,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -140,8 +149,8 @@ mod tests {
     }
 
     #[test]
-    fn contract_version_is_8() {
-        assert_eq!(CONTRACT_VERSION, 8);
+    fn contract_version_is_9() {
+        assert_eq!(CONTRACT_VERSION, 9);
     }
 
     /// P5 Task 1: every wire type is defined under `contract/` (Task 3's generator reads only

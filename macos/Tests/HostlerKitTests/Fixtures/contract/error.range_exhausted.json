@@ -1,0 +1,9 @@
+{
+  "code": "range_exhausted",
+  "details": {
+    "high_water": "13000",
+    "pool": "ports"
+  },
+  "message": "the pool ports is exhausted: values are issued from 13000 and none is left below its upper bound; ports are never reissued, so only a wider pool helps",
+  "recovery": "hostler ranges pool set ports <wider A-B>"
+}

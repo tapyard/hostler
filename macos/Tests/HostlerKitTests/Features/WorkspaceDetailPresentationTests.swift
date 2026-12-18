@@ -27,7 +27,7 @@ import Testing
                    kind: .physical, registered: registered, aliasByPerson: false, model: "M",
                    connected: true, ready: true, transports: [], bootedByHostler: false,
                    shuttingDown: false, removing: false, sessions: [], checkingSessions: false,
-                   firstSeenMs: now, lastSeenMs: now)
+                   firstSeenMs: now, lastSeenMs: now, endpoints: [])
     }
 
     private func claim(_ id: String, on resource: String, kind: ClaimKind, workspace: String,

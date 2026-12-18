@@ -1047,18 +1047,19 @@ fn check_socket_owner(socket: &SocketName) -> Result<(), HostlerError> {
 /// L44 (CR-B-1): whether a service that hostler starts itself keeps the caller's variable
 /// `name`. The caller may be a command inside a run, whose environment holds an account's or a
 /// secret's values; the service needs none of them, so it gets a cleared environment plus this
-/// list. `HOSTLER_LOOKY_LEDGER` is read by the service's rn-looky bridge; `HOSTLER_TEST_*` only
-/// in debug builds. The Android SDK names reach the service's adb and emulator calls (P3b).
+/// list. `HOSTLER_TEST_*` only in debug builds. The Android SDK names reach the service's adb
+/// and emulator calls (P3b).
 fn service_keeps(name: &std::ffi::OsStr) -> bool {
     let Some(name) = name.to_str() else {
         return false;
     };
     const BOTH: &[&str] = &[
         "HOSTLER_HOME",
-        "HOSTLER_LOOKY_LEDGER",
         // P7d T5: turns the update check off (CI); `HOSTLER_*` is reserved already.
         "HOSTLER_UPDATE_CHECK",
         "RUST_LOG",
+        // P8 H0a: virtual-only device discovery (`devices/service.rs`).
+        "HOSTLER_VIRTUAL_ONLY",
         "ANDROID_HOME",
         "ANDROID_SDK_ROOT",
         "ANDROID_SDK_HOME",
@@ -1658,6 +1659,7 @@ mod tests {
         let show = |fresh_sessions| Request::DevicesShow {
             device: "pixel-9".into(),
             fresh_sessions,
+            workspace_id: None,
         };
         assert_eq!(call_bound(&show(true)), Duration::from_secs(10));
         // Contract 5: one bound per method in the table; a plain show gets the same 10 s.
@@ -1687,7 +1689,10 @@ mod tests {
             assert_eq!(call_bound(&registry), VAULT_CALL_TIMEOUT, "{registry:?}");
         }
         for other in [
-            Request::DevicesList { all: true },
+            Request::DevicesList {
+                all: true,
+                workspace_id: None,
+            },
             Request::DevicesResolve {
                 device: "pixel-9".into(),
             },
@@ -1736,7 +1741,6 @@ mod tests {
         let vars = [
             "PATH",
             "HOSTLER_HOME",
-            "HOSTLER_LOOKY_LEDGER",
             "RUST_LOG",
             "HOSTLER_ACCOUNT_SESSION",
             "HOSTLER_SECRET_RUN",
@@ -1765,7 +1769,7 @@ mod tests {
             .into_iter()
             .map(|(k, _)| k.into_string().unwrap())
             .collect();
-        let mut expected = vec!["PATH", "HOSTLER_HOME", "HOSTLER_LOOKY_LEDGER", "RUST_LOG"];
+        let mut expected = vec!["PATH", "HOSTLER_HOME", "RUST_LOG"];
         if cfg!(debug_assertions) {
             expected.push("HOSTLER_TEST_FAST_KDF");
         }

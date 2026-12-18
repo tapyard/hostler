@@ -7,6 +7,7 @@ pub mod lifecycle;
 pub mod lock;
 pub mod manager;
 pub mod server;
+pub mod standing;
 pub mod updates;
 
 use std::sync::Arc;
@@ -16,7 +17,6 @@ use anyhow::Context;
 use serde_json::json;
 use tokio::sync::watch;
 
-use crate::bridge::looky::{LookyHeavy, RefreshedLooky};
 use crate::claims::engine::ClaimsEngine;
 use crate::claims::{ForeignClaimSource, ResourceCatalog, ScreenCatalog};
 use crate::contract::heavy::ServiceStatus;
@@ -25,7 +25,7 @@ use crate::contract::{ErrorCode, HostlerError};
 use crate::devices::agent_device::AgentDeviceSource;
 use crate::devices::catalog::DeviceCatalog;
 use crate::devices::service::DeviceCache;
-use crate::heavy::engine::{HeavyEngine, SystemClock};
+use crate::heavy::engine::{HeavyEngine, NoForeign, SystemClock};
 use crate::paths::Paths;
 use crate::procs::{self, ProcessIdentity, ProcessTable, SysProcessTable};
 use crate::secrets::engine::SecretsEngine;
@@ -159,7 +159,7 @@ async fn serve_locked(paths: &Paths) -> anyhow::Result<()> {
         store,
         table.clone(),
         Arc::new(SystemClock),
-        Box::new(RefreshedLooky::start(LookyHeavy::new())),
+        Box::new(NoForeign),
         events.clone(),
     );
     let claims = ClaimsEngine::new(
@@ -199,8 +199,14 @@ async fn serve_locked(paths: &Paths) -> anyhow::Result<()> {
         Store::open(&paths.db)?,
         events.clone(),
     ));
+    // P8a: the ranges engine, on its own connection; its calls run on the blocking pool.
+    let ranges = crate::ranges::RangesEngine::new(
+        Store::open(&paths.db)?,
+        Arc::new(SystemClock),
+        Arc::new(crate::ranges::SystemEphemeral),
+    );
     server::serve(
-        listener, engine, claims, secrets, devices, machines, updates, events, shutdown,
+        listener, engine, claims, secrets, devices, machines, updates, ranges, events, shutdown,
     )
     .await
 }

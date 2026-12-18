@@ -17,8 +17,10 @@ the summary `N problems, M warnings; K fixed`.
 Exit codes: **0** no problem remains (warnings do not count), **1** at least one problem remains,
 **78** doctor could not run at all (no home it can use); with `--json` that is an error envelope.
 
-Doctor reads only: it never registers a checkout, never reads an env file's values, and never
-writes a project file except the hostler block with `--fix`. For `project.env_files` it takes
+Plain `hostler doctor` reads only: it never registers a checkout, never reads an env file's
+values, and writes nothing. `hostler doctor --fix` writes only through the fixes listed under
+"What `--fix` runs": the hostler block is the one project file it writes, and its
+`hostler ranges ensure` registers this checkout. For `project.env_files` it takes
 the names of the project's value files, never what is right of a `=`.
 
 ## The checks
@@ -38,6 +40,7 @@ the names of the project's value files, never what is right of a `=`.
 | `project.approved` | The project is approved for its secrets; skipped when `hostler.toml` declares no secret and no account. | A person runs `hostler project approve`. |
 | `project.docs` | The hostler block is current in the agent docs. | Missing or out of date (safe fix: the block only), broken markers or a symlink (fix by hand; doctor never writes through a symlink). |
 | `project.device_rules` | `[agents] device_rules` points at a heading that exists. | The prompt and the setting are `init.device_rules`' work. |
+| `project.ranges` | This checkout's declared `[ranges]` against its allocations and the machine's pools. A declared range without an allocation is fixed by `hostler ranges ensure` only when every pool it names exists. | A missing pool is a problem with the person's command (`hostler ranges pool set ports <A-B>` or `hostler ranges pool define …`); changed slots or a moved pool name `hostler ranges reassign <range>` (an agent runs it only with the operator's explicit permission); neither is a safe fix. A declared range waiting for its first allocation, with its pool present, is a warning with the safe fix `hostler ranges ensure`. |
 | `secrets.required.<NAME>` | A declared secret has a value. | Ask the person with `hostler secret request <NAME> --reason <purpose>`; the person's own route is in `details.person_fix`. |
 | `accounts.required.<NAME>` | A declared account exists with all its fields. | A person sets each field with `hostler account set <NAME> --field <field>`. |
 | `tools.adb` | adb was found, and no foreign adb server holds the device bridge. | `hostler devices tools --detect`, or stop the foreign adb server. |
@@ -46,6 +49,7 @@ the names of the project's value files, never what is right of a `=`.
 | `tools.ideviceinfo` | `ideviceinfo` (libimobiledevice) was found. | Physical iPhones are not seen: `hostler devices tools --detect` after installing it. |
 | `tools.agent_device` | agent-device's version against the one hostler targets. | Older than the target: upgrade it. |
 | `tools.problem.<n>` | One line of the device tools' own problem list. | Do what it says, then `hostler devices tools`. |
+| `tools.virtual_only` | Whether the service reports virtual-only discovery (`ToolStatus.virtual_only`) for the default home, or `HOSTLER_VIRTUAL_ONLY=1` is set in this shell (skipped under a custom `HOSTLER_HOME`, where test homes use it). | A warning: when the service reports it, physical devices are not read — unset `HOSTLER_VIRTUAL_ONLY` for the service and then restart it. When only this shell has it, a service started from it will read no physical device — unset it before starting or restarting the service. |
 | `claims.workspace` | This workspace's TTL holds older than 2 hours, and this project's reservations whose checkout path is gone. | `hostler release <id>` for each one, only when no live agent of the workspace still uses it. |
 | `workspace.registered` | This checkout has a workspace id. | Not registered yet (a warning): it is registered on its first heavy run, claim or hold, or by `hostler workspace`. |
 
@@ -64,7 +68,12 @@ In check order, once each, in-process (never through a shell):
   runs this binary (or there is no registration: a custom `HOSTLER_HOME`, or none installed). When
   the binary the registration runs cannot be read, a restart could start the older one again, so
   doctor restarts nothing and `hostler service install` is the person's;
-- the hostler block for `project.docs`, and only the block: never `hostler.toml`.
+- the hostler block for `project.docs`, and only the block: never `hostler.toml`;
+- `hostler ranges ensure` for `project.ranges` when the missing allocations have their pools.
+  It takes two steps: it **registers** this checkout first, then allocates the declared set.
+  Only the **set of allocations** is one transaction (all of them, or none): when the allocation
+  is refused (an exhausted pool, say), the registration made by the first step **stays**, and
+  the report shows the refusal.
 
 Each fix is re-checked: the report says `fixed`, `still failing` or `refused`, and the summary
 counts the fixed ones. A fix already made moot by an earlier one is not run.
@@ -81,8 +90,9 @@ counts the fixed ones. A fix already made moot by an earlier one is not run.
   never as one `--fix` runs.
 - It never runs a person's step: no `project approve`, no `unlock`, no `secret set` or
   `secret import`, no `account set`, no `loginctl enable-linger`; it never deletes a value file.
-- It never releases a claim, never writes `hostler.toml`, never reads an env file, and never
-  writes through a symlink or outside the checkout.
+- It never releases a claim, never writes `hostler.toml`, never defines or changes a pool
+  (pools are a person's), never runs `hostler ranges reassign`, never reads an env file, and
+  never writes through a symlink or outside the checkout.
 - It never takes a resource from another workspace.
 
 ## The 20 second bound

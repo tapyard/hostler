@@ -1,0 +1,3 @@
+# Test fixtures are byte-exact recordings: every platform checks them out as committed, whatever
+# core.autocrlf says (a CRLF checkout on Windows changed status-json-pre-p8.json's bytes).
+crates/hostler/tests/fixtures/** -text

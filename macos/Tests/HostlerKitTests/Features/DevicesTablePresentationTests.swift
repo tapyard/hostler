@@ -21,7 +21,7 @@ import Testing
             transports: transports.map { Transport(kind: $0, address: "a", state: "connected") },
             coredeviceId: nil, telemetry: telemetry, bootedByHostler: false,
             shuttingDown: shuttingDown, removing: false, sessions: sessions,
-            checkingSessions: false, firstSeenMs: now, lastSeenMs: now)
+            checkingSessions: false, firstSeenMs: now, lastSeenMs: now, endpoints: [])
     }
 
     fileprivate func telemetry(battery: ReadingUInt8 = .known(82),

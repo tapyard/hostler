@@ -1,0 +1,18 @@
+[
+  {
+    "allocated_at_ms": 1000,
+    "generation": 1,
+    "import_id": "imp-1",
+    "pool": "stage-phones",
+    "range": "stage-phones",
+    "slots": [
+      {
+        "last": "+15550000099",
+        "slot": "block",
+        "value": "+15550000000"
+      }
+    ],
+    "workspace_id": "ws-1",
+    "workspace_path": "/work/app"
+  }
+]

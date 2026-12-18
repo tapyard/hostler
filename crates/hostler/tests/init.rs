@@ -65,10 +65,6 @@ impl TestHome {
         }
         command
             .env("HOSTLER_HOME", &self.home)
-            .env(
-                "HOSTLER_LOOKY_LEDGER",
-                self.home.join("no-looky-ledger.json"),
-            )
             .env("HOSTLER_TEST_FAST_KDF", "1")
             // L58: a service this test started stops when the test process is gone.
             .env("HOSTLER_TEST_OWNER_PID", std::process::id().to_string())
@@ -715,7 +711,9 @@ fn block_has_only_placeholders() {
     assert!(!block.contains("JACKETT_API_KEY"), "{block}");
     assert!(!block.contains("com.example.muse"), "{block}");
     assert!(block.contains("-- <cmd>"), "{block}");
-    assert!(block.contains("<alias"), "{block}");
+    assert!(block.contains("<emulator-alias>"), "{block}");
+    assert!(!block.contains("auto:android"), "{block}");
+    assert!(!block.contains("pixel-9"), "{block}");
     assert!(block.contains("<why>"), "{block}");
 }
 
@@ -838,21 +836,98 @@ fn non_utf8_checkout_path_is_refused() {
 }
 
 #[test]
-fn ranges_is_reserved_and_warned() {
-    // R1-2: the reserved-table note is `project::current`'s, printed once per process.
+fn ranges_are_read_without_a_notice() {
+    // P8a: `[ranges.<name>]` is a valid table; the old "reserved" note is gone (P4-3).
     let home = TestHome::new();
     let repo = checkout(None);
-    write(repo.path(), "hostler.toml", "[ranges]\nmin = 1\n");
+    write(
+        repo.path(),
+        "hostler.toml",
+        "[ranges.metro]\npool = \"ports\"\nslots = [\"app\", \"admin\"]\n",
+    );
     let out = init(&home, repo.path(), &["--json"]);
     assert!(out.status.success(), "{}", stderr(&out));
-    assert!(
-        stderr(&out).contains("[ranges] is reserved for a later hostler version"),
-        "{}",
-        stderr(&out)
-    );
+    assert!(!stderr(&out).contains("reserved"), "{}", stderr(&out));
+    assert!(!stderr(&out).contains("[ranges]"), "{}", stderr(&out));
 }
 
 #[cfg(unix)]
+/// P8a: a React Native project proposes `android/gradlew` among `[heavy]`, init proposes no
+/// ranges, and the block has no ranges line without declared ranges.
+#[test]
+fn react_native_proposes_android_gradlew_and_no_ranges() {
+    let home = TestHome::new();
+    let repo = checkout(Some("rn"));
+    let out = init(&home, repo.path(), &["--json"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let report = report(&out);
+    let toml = report["proposed_toml"].as_str().unwrap();
+    assert!(toml.contains("\"android/gradlew\""), "{toml}");
+    assert!(!toml.contains("[ranges"), "{toml}");
+
+    let out = init(&home, repo.path(), &["--write", "--json"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let agents = read(repo.path(), "AGENTS.md");
+    assert!(agents.contains("android/gradlew"), "{agents}");
+    assert!(!agents.contains("- Ranges:"), "{agents}");
+}
+
+/// P8a: a project with `[ranges]` gets the ranges line in the docs block, and the person's
+/// `init.ranges.ports` step appears only while the machine has no `ports` pool.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ranges_block_line_and_ports_pool_step() {
+    let home = TestHome::new();
+    let _service = Service::start(&home, &[]);
+    let repo = checkout(None);
+    write(
+        repo.path(),
+        "hostler.toml",
+        "[agents]\ndocs = [\"AGENTS.md\"]\n\n[ranges.metro]\npool = \"ports\"\nslots = [\"app\", \"admin\"]\n",
+    );
+    let out = init(&home, repo.path(), &["--write", "--json"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let first = report(&out);
+    let ports = step(&first, "init.ranges.ports");
+    assert_eq!(ports["who"], "person");
+    assert_eq!(ports["command"], "hostler ranges pool set ports <A-B>");
+    assert_eq!(
+        ports["argv"],
+        json!(["hostler", "ranges", "pool", "set", "ports", "<A-B>"])
+    );
+    let agents = read(repo.path(), "AGENTS.md");
+    assert!(agents.contains("- Ranges:"), "{agents}");
+    assert!(agents.contains("hostler ranges ensure"), "{agents}");
+    assert!(
+        agents.contains("hostler never writes your files"),
+        "{agents}"
+    );
+    assert_eq!(doctor_docs_state(&home, repo.path()), "ok");
+
+    // Once the person has set the ports pool, the step is gone.
+    let answer = raw(
+        &home,
+        hostler::contract::CONTRACT_VERSION,
+        vec![hostler::contract::wire::Request::RangesPoolSet(
+            hostler::contract::ranges::RangePoolSet {
+                name: "ports".into(),
+                from: "12100".into(),
+                to: "12999".into(),
+                evict: Vec::new(),
+                person: true,
+            },
+        )],
+    )
+    .await;
+    assert!(answer[0]["error"].is_null(), "{}", answer[0]);
+    let out = init(&home, repo.path(), &["--json"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let second = report(&out);
+    assert!(
+        !step_ids(&second).contains(&"init.ranges.ports".to_string()),
+        "{second}"
+    );
+}
+
 #[test]
 fn a_pre_existing_temp_name_survives_init() {
     // R2-3: the fixed temp name of an earlier hostler is a user's file, not ours to delete.
@@ -1503,7 +1578,7 @@ async fn never_installs_over_a_busy_unlocked_or_newer_service() {
 
     // Newer: this client never stops a newer service.
     let home = Arc::new(TestHome::new());
-    let newer = Service::start(&home, &[("HOSTLER_TEST_CONTRACT_VERSION", "9")]);
+    let newer = Service::start(&home, &*NEWER_CONTRACT);
     let repo = checkout(Some("kmp"));
     let registrar = FakeRegistrar::new(home.clone(), RegistrationState::Absent);
     let socket = front_socket(&home);
@@ -1524,11 +1599,21 @@ async fn never_installs_over_a_busy_unlocked_or_newer_service() {
         "{report}"
     );
     assert_eq!(pid(&home), Some(newer.pid()), "the service was stopped");
-    assert_eq!(status_json(&home)["data"]["contract_version"], 9);
+    assert_eq!(
+        status_json(&home)["data"]["contract_version"],
+        hostler::contract::CONTRACT_VERSION + 1
+    );
     assert_eq!(registrar.registers(), 0);
     // A newer service is decided before any stop: no shutdown reaches it.
     assert!(proxy.shutdowns().is_empty(), "{:?}", proxy.methods());
 }
+
+/// A contract one newer than this build's (P8a, R5 P5-1): derived from `CONTRACT_VERSION`, never
+/// a literal, so a contract bump changes no test.
+static NEWER_VERSION: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| (hostler::contract::CONTRACT_VERSION + 1).to_string());
+static NEWER_CONTRACT: std::sync::LazyLock<[(&str, &str); 1]> =
+    std::sync::LazyLock::new(|| [("HOSTLER_TEST_CONTRACT_VERSION", NEWER_VERSION.as_str())]);
 
 /// One mismatch row of the plan's table: the preview column, the `--write` column, and that
 /// nothing was registered.
@@ -1574,7 +1659,7 @@ async fn current_registration_mismatch_rows() {
         },
         Row {
             name: "newer contract",
-            vars: &[("HOSTLER_TEST_CONTRACT_VERSION", "9")],
+            vars: NEWER_CONTRACT.as_slice(),
             unlocked: false,
             busy: false,
             preview: "mismatch_kept",
@@ -1781,8 +1866,10 @@ fn device_line(repo: &Path) -> String {
 fn block_fits_the_project_and_doctor_agrees() {
     let home = TestHome::new();
     let neutral = "- A device, for anything that installs or launches on a phone, emulator or \
-                   simulator (`adb install <apk>`): `hostler run --device <alias|auto:android> \
-                   -- <cmd>`, or hold one first with `hostler hold device <alias|auto:android>`.";
+                   simulator (`adb install <apk>`): name a registered emulator or simulator \
+                   alias: `hostler run --device <emulator-alias> -- <cmd>`, or hold one first \
+                   with `hostler hold device <emulator-alias>`. A physical phone is the \
+                   operator's choice; an agent never uses `auto` or a physical alias.";
     // With a Gradle wrapper, the whole Gradle install too (P6-L16, C-4); with React Native and a
     // wrapper, its Android run as well (the Lead's ruling on the React Native example).
     let gradle = format!(

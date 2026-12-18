@@ -18,6 +18,7 @@ use crate::contract::lifecycle::HelloReply;
 use crate::contract::methods::Answer;
 use crate::contract::process::{ProcessIdentity, RunGroup};
 use crate::contract::projects;
+use crate::contract::ranges;
 use crate::contract::secrets::*;
 use crate::contract::values::SecretValue;
 use crate::contract::wire::RequestsSnapshot;
@@ -50,7 +51,15 @@ fn one<T: JsonSchema + Serialize>(value: T) -> AnswerSample {
 
 /// A list's sample is one element; the fixture is an array of it.
 fn list<T: JsonSchema + Serialize>(value: T) -> AnswerSample {
-    AnswerSample::List(sample(value))
+    list_of(vec![value])
+}
+
+/// A list of several elements (P8a: `workspace.list` shows an allocated and an unallocated row).
+fn list_of<T: JsonSchema + Serialize>(values: Vec<T>) -> AnswerSample {
+    AnswerSample::List(Sample {
+        schema: |g| g.subschema_for::<T>(),
+        value: serde_json::to_value(values).unwrap(),
+    })
 }
 
 fn identity(pid: u32) -> ProcessIdentity {
@@ -208,7 +217,8 @@ fn materialized(name: &str, value: &str) -> MaterializedSecret {
 
 fn device_detail() -> DeviceDetail {
     DeviceDetail {
-        info: devices::fixtures::info(),
+        // `devices.show { workspace_id: Some(..) }`: with the standing (H1a-8).
+        info: devices::fixtures::info_for_workspace(),
         apps: vec![
             AppState {
                 app_id: "com.example.app".into(),
@@ -246,6 +256,99 @@ fn forget_record() -> ForgetRecord {
     }
 }
 
+/// The allocation `ws-2` at `/work/gone` had.
+fn gone_allocation() -> ranges::RangeAllocation {
+    ranges::RangeAllocation {
+        workspace_id: "ws-2".into(),
+        workspace_path: "/work/gone".into(),
+        ..ranges::fixtures::metro_allocation()
+    }
+}
+
+/// A forget with `drop_reservations` (H1a-10: it releases only its own workspace's rows).
+fn workspace_forgotten() -> WorkspaceForgotten {
+    WorkspaceForgotten {
+        workspace_id: "ws-2".into(),
+        path: "/work/gone".into(),
+        dropped_reservations: vec![devices::fixtures::resource()],
+        released: vec![gone_allocation()],
+    }
+}
+
+/// `workspace.list`: an allocated row and an unallocated one (H1a-2), each with only its own
+/// allocations.
+pub(super) fn workspace_rows() -> Vec<WorkspaceListItem> {
+    vec![
+        WorkspaceListItem::new(
+            workspace_info(),
+            vec![
+                ranges::fixtures::metro_allocation(),
+                ranges::fixtures::block_allocation(),
+            ],
+        ),
+        WorkspaceListItem::new(
+            WorkspaceInfo {
+                id: "ws-3".into(),
+                path: "/work/app3".into(),
+                outcome: WorkspaceOutcome::Known,
+                note: None,
+                ..workspace_info()
+            },
+            Vec::new(),
+        ),
+    ]
+}
+
+/// `ranges.reassign` of `metro`: fresh consecutive ports, the old ones retired (H1a-10).
+pub(super) fn reassign_outcome() -> ranges::RangeReassignOutcome {
+    let old = ranges::fixtures::metro_allocation();
+    let mut new = ranges::RangeAllocation {
+        generation: 2,
+        allocated_at_ms: 3_000,
+        ..old.clone()
+    };
+    new.slots[0].value = "12102".into();
+    new.slots[1].value = "12103".into();
+    new.slots.push(ranges::RangeSlotValue {
+        slot: "docs".into(),
+        value: "12104".into(),
+        last: None,
+    });
+    ranges::RangeReassignOutcome {
+        allocation: new,
+        retired: old.slots,
+    }
+}
+
+/// A block pool's redefinition that evicts its own block of a confirmed workspace (H1a-10).
+pub(super) fn pool_outcome() -> ranges::RangePoolOutcome {
+    ranges::RangePoolOutcome {
+        pool: ranges::fixtures::block_pool(),
+        evicted: vec![ranges::RangeAllocation {
+            workspace_id: "ws-4".into(),
+            workspace_path: "/work/old".into(),
+            ..ranges::fixtures::block_allocation()
+        }],
+        warnings: Vec::new(),
+    }
+}
+
+/// `workspace.prune`: prune drops no reservation (it has no such option; H1a-10).
+pub(super) fn prune_outcome() -> WorkspacePruneOutcome {
+    WorkspacePruneOutcome {
+        dry_run: false,
+        forgotten: vec![WorkspaceForgotten {
+            dropped_reservations: Vec::new(),
+            ..workspace_forgotten()
+        }],
+        refused: vec![WorkspacePruneRefusal {
+            workspace_id: "ws-3".into(),
+            path: "/work/gone-too".into(),
+            reason: "a hold on pixel-9".into(),
+        }],
+    }
+}
+
 fn tool_status() -> ToolStatus {
     ToolStatus {
         adb: None,
@@ -260,6 +363,7 @@ fn tool_status() -> ToolStatus {
         sessions_last_good_ms: None,
         sessions_reason: Some("agent-device is not installed".into()),
         problems: Vec::new(),
+        virtual_only: true,
     }
 }
 
@@ -439,7 +543,7 @@ pub fn answer(answer: Answer) -> AnswerSample {
         A::MaterializedSecretList => list(materialized("API_KEY", "fixture-value-1")),
         A::MaterializedSecret => one(materialized("API_KEY", "fixture-value-2")),
         A::WorkspaceInfo => one(workspace_info()),
-        A::WorkspaceInfoList => list(workspace_info()),
+        A::WorkspaceListItemList => list_of(workspace_rows()),
         A::ClaimOutcome => one(ClaimOutcome::Granted {
             claim: claims::fixtures::claim(),
         }),
@@ -519,7 +623,7 @@ pub fn answer(answer: Answer) -> AnswerSample {
             stored_fields: vec!["session".into(), "env".into()],
             answered_requests: vec!["6f1e6a9b".into()],
         }),
-        A::DevicesSnapshot => one(devices::fixtures::snapshot()),
+        A::DevicesSnapshot => one(devices::fixtures::snapshot_for_workspace()),
         A::DeviceDetail => one(device_detail()),
         A::DeviceInfo => one(devices::fixtures::info()),
         A::DeviceRemoved => one(DeviceRemoved {
@@ -536,6 +640,16 @@ pub fn answer(answer: Answer) -> AnswerSample {
         }),
         A::MachinesSnapshot => one(crate::contract::machines::fixtures::snapshot()),
         A::PowerOutcome => one(crate::contract::machines::fixtures::power_outcome()),
+        A::WorkspaceLookup => one(WorkspaceLookup {
+            workspace: Some(workspace_info()),
+        }),
+        A::WorkspaceForgotten => one(workspace_forgotten()),
+        A::WorkspacePruneOutcome => one(prune_outcome()),
+        A::RangesView => one(ranges::fixtures::view()),
+        A::RangeAllocationList => list(ranges::fixtures::block_allocation()),
+        A::RangeReassignOutcome => one(reassign_outcome()),
+        A::RangePoolOutcome => one(pool_outcome()),
+        A::RangeImportRecord => one(ranges::fixtures::import_record()),
     }
 }
 
@@ -632,6 +746,13 @@ pub fn error(code: ErrorCode) -> HostlerError {
             details: json!({ "machine": "vps1", "action": "reboot" }),
             recovery: Some("hostler machines show vps1".into()),
         },
+        E::RangePoolMissing => ranges::errors::pool_missing(ranges::PORTS_POOL),
+        E::RangeExhausted => ranges::errors::exhausted(
+            ranges::PORTS_POOL,
+            ranges::RangePoolKind::Ports,
+            Some("13000"),
+        ),
+        E::RangeConflict => ranges::errors::slots_changed("metro"),
     }
 }
 
@@ -690,6 +811,11 @@ pub fn extra_values() -> Vec<Sample> {
             target: 1,
             session: 2,
         }),
+        sample(StandingState::Free),
+        sample(StandingState::Foreign),
+        sample(StandingState::Checking),
+        sample(StandingState::Unknown),
+        sample(StandingState::TakingOver),
     ]
 }
 

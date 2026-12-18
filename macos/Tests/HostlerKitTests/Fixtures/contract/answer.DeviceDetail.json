@@ -42,10 +42,14 @@
     "checking_sessions": true,
     "connected": true,
     "coredevice_id": null,
+    "endpoints": [
+      "192.0.2.10:5555"
+    ],
     "first_seen_ms": 1000,
     "hardware_id": "SERIAL0001",
     "kind": "physical",
     "last_seen_ms": 5000,
+    "manufacturer": "Google",
     "model": "Pixel 9",
     "name": null,
     "note": "on the left",
@@ -67,6 +71,24 @@
       }
     ],
     "shutting_down": false,
+    "standing": {
+      "claims": [
+        {
+          "claim_id": "c1",
+          "holder_pid": 42,
+          "kind": "hold",
+          "since_ms": 4000,
+          "workspace_id": "ws-1",
+          "workspace_path": "/work/app"
+        }
+      ],
+      "reserved_by": {
+        "workspace_id": "ws-1",
+        "workspace_path": "/work/app"
+      },
+      "state": "mine",
+      "waiting": 1
+    },
     "telemetry": {
       "at_ms": 5000,
       "battery_percent": {

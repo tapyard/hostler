@@ -13,6 +13,7 @@ use crate::contract::devices::{
     AppState, DeviceKind, ForgetRecord, InstallChange, InstallEvent, InstallTime, Platform,
 };
 use crate::contract::heavy::{HistoryQuery, MAX_HISTORY_LIMIT};
+use crate::devices::android;
 use crate::devices::boot::BootRow;
 use crate::devices::windows::ClaimWindow;
 
@@ -26,6 +27,11 @@ const SERIAL_REWRITE_MS: i64 = 60_000;
 pub struct SerialSeen {
     pub serial: String,
     pub at_ms: i64,
+    /// P8a H1c-4: discovery saw this serial as a Wi-Fi transport (no `usb:` field, not an
+    /// emulator) the last time it saw it. The positive provenance a remembered endpoint needs;
+    /// entries written before it read as `false` and are never shown as endpoints.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub wireless: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -40,6 +46,8 @@ pub struct DeviceRow {
     pub os_version: Option<String>,
     pub note: Option<String>,
     pub coredevice_id: Option<String>,
+    /// Android `ro.product.manufacturer`, "Apple" for iOS (P8a H1c); `None` until read.
+    pub manufacturer: Option<String>,
     /// The hardware serial (Android) first, then the newest transport serials.
     pub serials: Vec<SerialSeen>,
     pub first_seen_ms: i64,
@@ -50,6 +58,28 @@ pub struct DeviceRow {
 impl DeviceRow {
     pub fn registered(&self) -> bool {
         self.registered_at_ms.is_some()
+    }
+
+    /// The remembered wireless endpoints of an Android device (P8a H1c, H1c-4): every stored
+    /// serial discovery last saw as a Wi-Fi transport (`wireless`) **and** that
+    /// `android::wireless_serial` accepts (`ip:port`, an mDNS service name); never the hardware
+    /// serial, a USB serial (whatever its shape) or `emulator-<n>`, never an entry without that
+    /// provenance; sorted and de-duplicated. Empty for iOS.
+    /// Whether to show them (a disconnected device only) is the caller's rule.
+    pub fn wireless_endpoints(&self) -> Vec<String> {
+        if self.platform != Platform::Android {
+            return Vec::new();
+        }
+        let hardware = self.resource.0.strip_prefix("device:android:");
+        let endpoints: std::collections::BTreeSet<String> = self
+            .serials
+            .iter()
+            .filter(|s| s.wireless)
+            .map(|s| s.serial.trim())
+            .filter(|s| Some(*s) != hardware && android::wireless_serial(s))
+            .map(str::to_owned)
+            .collect();
+        endpoints.into_iter().collect()
     }
 }
 
@@ -63,6 +93,8 @@ pub struct DeviceSeen {
     pub name: Option<String>,
     pub os_version: Option<String>,
     pub coredevice_id: Option<String>,
+    /// `None` keeps the stored one (P8a H1c).
+    pub manufacturer: Option<String>,
 }
 
 fn platform_str(p: Platform) -> &'static str {
@@ -99,7 +131,7 @@ fn parse_kind(s: &str) -> anyhow::Result<DeviceKind> {
 
 const COLUMNS: &str = "SELECT resource, platform, kind, alias, alias_by_person, model, name, \
      os_version, note, coredevice_id, serials_json, first_seen_ms, last_seen_ms, \
-     registered_at_ms FROM devices";
+     registered_at_ms, manufacturer FROM devices";
 
 fn row_of(row: &Row) -> rusqlite::Result<(DeviceRow, String, String, String)> {
     let platform: String = row.get(1)?;
@@ -117,6 +149,7 @@ fn row_of(row: &Row) -> rusqlite::Result<(DeviceRow, String, String, String)> {
             os_version: row.get(7)?,
             note: row.get(8)?,
             coredevice_id: row.get(9)?,
+            manufacturer: row.get(14)?,
             serials: Vec::new(),
             first_seen_ms: row.get(11)?,
             last_seen_ms: row.get(12)?,
@@ -154,19 +187,21 @@ impl Store {
     }
 
     /// Inserts an unregistered row for a new device, or updates a known one's facts. An empty
-    /// model, or no name, OS version or CoreDevice id, keeps the stored one (P3bT5-12).
+    /// model, or no name, OS version, CoreDevice id or manufacturer, keeps the stored one
+    /// (P3bT5-12, P8a H1c).
     /// `last_seen` is the caller's to throttle (once a minute, or on a change: P2-19).
     pub fn upsert_device_seen(&self, d: &DeviceSeen, now_ms: i64) -> anyhow::Result<()> {
         self.conn
             .execute(
                 "INSERT INTO devices (resource, platform, kind, model, name, os_version, \
-                 coredevice_id, first_seen_ms, last_seen_ms) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8) \
+                 coredevice_id, first_seen_ms, last_seen_ms, manufacturer) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, NULLIF(?9, '')) \
                  ON CONFLICT (resource) DO UPDATE SET platform = ?2, kind = ?3, \
                  model = COALESCE(NULLIF(?4, ''), model), name = COALESCE(?5, name), \
                  os_version = COALESCE(?6, os_version), \
                  coredevice_id = COALESCE(?7, coredevice_id), \
-                 last_seen_ms = MAX(last_seen_ms, ?8)",
+                 last_seen_ms = MAX(last_seen_ms, ?8), \
+                 manufacturer = COALESCE(NULLIF(?9, ''), manufacturer)",
                 params![
                     d.resource.0,
                     platform_str(d.platform),
@@ -175,7 +210,8 @@ impl Store {
                     d.name,
                     d.os_version,
                     d.coredevice_id,
-                    now_ms
+                    now_ms,
+                    d.manufacturer
                 ],
             )
             .context("cannot record a seen device")?;
@@ -206,6 +242,7 @@ impl Store {
         r: &ResourceId,
         hardware: Option<&str>,
         serial: &str,
+        wireless: bool,
         now_ms: i64,
     ) -> anyhow::Result<bool> {
         let Some(row) = self.device(r)? else {
@@ -222,12 +259,14 @@ impl Store {
                 hw.push(SerialSeen {
                     serial: h.to_owned(),
                     at_ms: now_ms,
+                    wireless: false,
                 });
             }
         }
         let entry = SerialSeen {
             serial: serial.to_owned(),
             at_ms: now_ms,
+            wireless,
         };
         let mut others = vec![entry];
         others.extend(serials);
@@ -885,7 +924,134 @@ mod tests {
             name: None,
             os_version: Some("15".into()),
             coredevice_id: None,
+            manufacturer: None,
         }
+    }
+
+    /// P8a H1c, H1c-4: a row's wireless endpoints: serials last seen as Wi-Fi transports that
+    /// are `ip:port` or mDNS names, sorted and de-duplicated; never the hardware serial, never a
+    /// USB transport serial even when it is shaped like an endpoint and differs from the
+    /// hardware id, never an entry without the provenance (written before it); none for iOS. The
+    /// same after the store is reopened.
+    #[test]
+    fn wireless_endpoints_need_wifi_provenance() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("hostler.db");
+        let store = Store::open(&db).unwrap();
+        let r = ResourceId("device:android:R5CT000TEST".into());
+        store
+            .upsert_device_seen(&seen(&r.0, DeviceKind::Physical, "SM-S937B"), 10)
+            .unwrap();
+        let hw = Some("R5CT000TEST");
+        for (serial, wireless, at) in [
+            ("R5CT000TEST", false, 10),
+            ("192.0.2.10:5555", true, 20),
+            ("adb-R5CT000TEST-AbCdEf._adb-tls-connect._tcp", true, 30),
+            ("emulator-5554", false, 40),
+            ("USBSERIAL0OTHER", false, 50),
+            ("192.0.2.9:5555", true, 60),
+            // USB transports whose serials look like endpoints (a `usb:` field in `adb devices
+            // -l`), distinct from the hardware id.
+            ("unit:1234", false, 70),
+            ("adb-USB0001._adb-tls-connect._tcp", false, 80),
+        ] {
+            store
+                .add_device_serial(&r, hw, serial, wireless, at)
+                .unwrap();
+        }
+        let expected = [
+            "192.0.2.10:5555",
+            "192.0.2.9:5555",
+            "adb-R5CT000TEST-AbCdEf._adb-tls-connect._tcp",
+        ];
+        assert_eq!(
+            store.device(&r).unwrap().unwrap().wireless_endpoints(),
+            expected
+        );
+        drop(store);
+        let store = Store::open(&db).unwrap();
+        let row = store.device(&r).unwrap().unwrap();
+        assert_eq!(row.wireless_endpoints(), expected, "after a reload");
+
+        // An entry written before the provenance existed: never an endpoint.
+        let old: Vec<SerialSeen> =
+            serde_json::from_str(r#"[{"serial":"192.0.2.77:5555","at_ms":5}]"#).unwrap();
+        assert!(!old[0].wireless);
+        let mut legacy = row.clone();
+        legacy.serials = old;
+        assert!(legacy.wireless_endpoints().is_empty());
+
+        // A serial seen on Wi-Fi, later on USB: no longer an endpoint.
+        store
+            .add_device_serial(&r, hw, "192.0.2.9:5555", false, 200_000)
+            .unwrap();
+        assert_eq!(
+            store.device(&r).unwrap().unwrap().wireless_endpoints(),
+            [
+                "192.0.2.10:5555",
+                "adb-R5CT000TEST-AbCdEf._adb-tls-connect._tcp"
+            ]
+        );
+
+        // Duplicates (a damaged list) are listed once.
+        let mut twice = row.clone();
+        twice.serials.push(SerialSeen {
+            serial: "192.0.2.10:5555".into(),
+            at_ms: 70,
+            wireless: true,
+        });
+        assert_eq!(twice.wireless_endpoints().len(), 3);
+
+        let mut ios = row;
+        ios.platform = Platform::Ios;
+        assert!(ios.wireless_endpoints().is_empty());
+    }
+
+    /// P8a H1c: the manufacturer is stored; a read without one (or an empty one) keeps it.
+    #[test]
+    fn a_manufacturer_is_stored_and_kept_when_a_read_lacks_it() {
+        let store = Store::open_in_memory().unwrap();
+        let r = ResourceId("device:android:R5CT000TEST".into());
+        store
+            .upsert_device_seen(&seen(&r.0, DeviceKind::Physical, "SM-S937B"), 10)
+            .unwrap();
+        assert_eq!(store.device(&r).unwrap().unwrap().manufacturer, None);
+
+        let mut with = seen(&r.0, DeviceKind::Physical, "SM-S937B");
+        with.manufacturer = Some("samsung".into());
+        store.upsert_device_seen(&with, 20).unwrap();
+        assert_eq!(
+            store.device(&r).unwrap().unwrap().manufacturer.as_deref(),
+            Some("samsung")
+        );
+
+        // A 7-line identity (no manufacturer) and an empty one keep the stored value.
+        store
+            .upsert_device_seen(&seen(&r.0, DeviceKind::Physical, "SM-S937B"), 30)
+            .unwrap();
+        let mut empty = seen(&r.0, DeviceKind::Physical, "SM-S937B");
+        empty.manufacturer = Some(String::new());
+        store.upsert_device_seen(&empty, 40).unwrap();
+        let row = store.device(&r).unwrap().unwrap();
+        assert_eq!(row.manufacturer.as_deref(), Some("samsung"));
+        assert_eq!(row.last_seen_ms, 40);
+        assert_eq!(
+            store.devices().unwrap()[0].manufacturer.as_deref(),
+            Some("samsung")
+        );
+
+        // A new read replaces it; a new device inserted with an empty one stores NULL.
+        with.manufacturer = Some("Google".into());
+        store.upsert_device_seen(&with, 50).unwrap();
+        assert_eq!(
+            store.device(&r).unwrap().unwrap().manufacturer.as_deref(),
+            Some("Google")
+        );
+        let other = ResourceId("device:android:R5CT000TEST2".into());
+        let mut blank = seen(&other.0, DeviceKind::Physical, "SM-S937B");
+        blank.manufacturer = Some(String::new());
+        store.upsert_device_seen(&blank, 60).unwrap();
+        assert_eq!(store.device(&other).unwrap().unwrap().manufacturer, None);
     }
 
     #[test]
@@ -1027,12 +1193,18 @@ mod tests {
             .unwrap();
         assert!(
             store
-                .add_device_serial(&r, Some("SERIAL0001"), "SERIAL0001", 1)
+                .add_device_serial(&r, Some("SERIAL0001"), "SERIAL0001", false, 1)
                 .unwrap()
         );
         for i in 0..10 {
             store
-                .add_device_serial(&r, Some("SERIAL0001"), &format!("192.0.2.{i}:5555"), 10 + i)
+                .add_device_serial(
+                    &r,
+                    Some("SERIAL0001"),
+                    &format!("192.0.2.{i}:5555"),
+                    true,
+                    10 + i,
+                )
                 .unwrap();
         }
         let serials: Vec<String> = store
@@ -1050,7 +1222,7 @@ mod tests {
         // Seen again: not new, moves to the front.
         assert!(
             !store
-                .add_device_serial(&r, Some("SERIAL0001"), "192.0.2.5:5555", 99)
+                .add_device_serial(&r, Some("SERIAL0001"), "192.0.2.5:5555", true, 99)
                 .unwrap()
         );
         let row = store.device(&r).unwrap().unwrap();
@@ -1059,7 +1231,7 @@ mod tests {
         // An unknown device records nothing.
         assert!(
             !store
-                .add_device_serial(&ResourceId("device:x:y".into()), None, "s", 1)
+                .add_device_serial(&ResourceId("device:x:y".into()), None, "s", false, 1)
                 .unwrap()
         );
     }

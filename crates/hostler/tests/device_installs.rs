@@ -133,7 +133,15 @@ impl Lab {
     }
 
     fn list(&self) -> DevicesSnapshot {
-        serde_json::from_value(self.home.call(Request::DevicesList { all: true }).unwrap()).unwrap()
+        serde_json::from_value(
+            self.home
+                .call(Request::DevicesList {
+                    all: true,
+                    workspace_id: None,
+                })
+                .unwrap(),
+        )
+        .unwrap()
     }
 
     fn show(&self, device: &str) -> DeviceDetail {
@@ -142,6 +150,7 @@ impl Lab {
                 .call(Request::DevicesShow {
                     device: device.into(),
                     fresh_sessions: false,
+                    workspace_id: None,
                 })
                 .unwrap(),
         )
@@ -550,7 +559,12 @@ impl Lab {
 
     /// The wrapper and its command (in the run's own group) die at once.
     fn kill_sleeper(&self, run: &mut Child) {
-        let pid = std::fs::read_to_string(self.file("sleeper.pid")).unwrap();
+        // The window opens at the grant, before the command has written its pid (a loaded Mac).
+        let pidf = self.file("sleeper.pid");
+        until("the sleeper's pid", || {
+            std::fs::read_to_string(&pidf).is_ok_and(|s| !s.trim().is_empty())
+        });
+        let pid = std::fs::read_to_string(&pidf).unwrap();
         let _ = Command::new("kill").args(["-9", pid.trim()]).status();
         kill_group(run);
     }

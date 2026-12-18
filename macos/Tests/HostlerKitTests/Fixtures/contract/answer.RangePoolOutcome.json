@@ -1,0 +1,39 @@
+{
+  "evicted": [
+    {
+      "allocated_at_ms": 1000,
+      "generation": 1,
+      "import_id": "imp-1",
+      "pool": "stage-phones",
+      "range": "stage-phones",
+      "slots": [
+        {
+          "last": "+15550000099",
+          "slot": "block",
+          "value": "+15550000000"
+        }
+      ],
+      "workspace_id": "ws-4",
+      "workspace_path": "/work/old"
+    }
+  ],
+  "pool": {
+    "defined_by": "import",
+    "definition": {
+      "from": "+15550000000",
+      "kind": "block",
+      "name": "stage-phones",
+      "reserved": [
+        {
+          "from": "+15550009900",
+          "to": "+15550009999"
+        }
+      ],
+      "size": 100,
+      "to": "+15550009999"
+    },
+    "high_water": null,
+    "import_id": "imp-1"
+  },
+  "warnings": []
+}

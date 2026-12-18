@@ -94,7 +94,7 @@ actor HeldSleeper {
         let calls = await fake.calls
         #expect(calls.count == 9)
         for request in [
-            Request.statusOverview, .devicesList(all: true), .projectsSnapshot, .machinesSnapshot,
+            Request.statusOverview, .devicesList(all: true, workspaceId: nil), .projectsSnapshot, .machinesSnapshot,
             .requestsSnapshot,
             .serviceStatus, .queueHistory(HistoryQuery(sinceMs: nil, limit: 200)),
             .claimsHistory(HistoryQuery(sinceMs: dayAgo, limit: 500)),

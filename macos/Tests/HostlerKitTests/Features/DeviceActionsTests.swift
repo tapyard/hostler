@@ -56,7 +56,7 @@ actor ActionTransport: HostlerTransport {
                    kind: .physical, registered: alias != nil, alias: alias,
                    aliasByPerson: alias != nil, model: "Pixel 9", connected: true, ready: true,
                    transports: [], bootedByHostler: false, shuttingDown: false, removing: false,
-                   sessions: [], checkingSessions: false, firstSeenMs: now, lastSeenMs: now)
+                   sessions: [], checkingSessions: false, firstSeenMs: now, lastSeenMs: now, endpoints: [])
     }
 
     private func claim() -> Claim {

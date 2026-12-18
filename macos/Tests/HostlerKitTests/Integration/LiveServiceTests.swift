@@ -40,7 +40,6 @@ final class LiveService: @unchecked Sendable {
     var environment: [String: String] {
         var env = ProcessInfo.processInfo.environment.filter { !$0.key.hasPrefix("HOSTLER_") }
         env["HOSTLER_HOME"] = home
-        env["HOSTLER_LOOKY_LEDGER"] = root.appending(path: "no-looky-ledger.json").path
         env["HOSTLER_TEST_FAST_KDF"] = "1"
         env["HOSTLER_TEST_OWNER_PID"] = String(getpid())
         env["HOSTLER_TEST_FAKE_TOOLS"] = root.appending(path: "fake-tools").path

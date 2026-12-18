@@ -34,12 +34,7 @@ impl Home {
 
     fn hostler(&self) -> Command {
         let mut c = Command::new(BIN);
-        // A ledger that does not exist: this machine's real rn-looky work must not block tests.
         c.env("HOSTLER_HOME", &self.home)
-            .env(
-                "HOSTLER_LOOKY_LEDGER",
-                self.home.join("no-looky-ledger.json"),
-            )
             .env_remove("HOSTLER_TEST_CONTRACT_VERSION")
             .env_remove("HOSTLER_TEST_EXIT_AFTER_COMMIT")
             // L58: a service this command starts stops when this test process is gone.

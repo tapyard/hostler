@@ -40,7 +40,7 @@ private actor FakeTransport: HostlerTransport {
         let fake = FakeTransport([.devicesList: .success(try ContractFixtures.data("answer.DevicesSnapshot.json"))])
         let snapshot = try await HostlerClient(transport: fake).devicesList(all: true)
         #expect(snapshot == (try ContractFixtures.decode(DevicesSnapshot.self, "answer.DevicesSnapshot.json")))
-        #expect(await fake.sent == [.init(request: .devicesList(all: true), timeout: .seconds(5), sensitive: false)])
+        #expect(await fake.sent == [.init(request: .devicesList(all: true, workspaceId: nil), timeout: .seconds(5), sensitive: false)])
     }
 
     @Test func revealGoesThroughTheSensitivePath() async throws {

@@ -1,0 +1,52 @@
+{
+  "allocations": [
+    {
+      "allocated_at_ms": 1000,
+      "generation": 1,
+      "import_id": "imp-1",
+      "pool": "stage-phones",
+      "range": "stage-phones",
+      "slots": [
+        {
+          "last": "+15550000099",
+          "slot": "block",
+          "value": "+15550000000"
+        }
+      ],
+      "workspace_id": "ws-1",
+      "workspace_path": "/work/app"
+    }
+  ],
+  "already_imported": false,
+  "at_ms": 2000,
+  "burned": 64,
+  "id": "imp-1",
+  "manifest_sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+  "pools": [
+    {
+      "from": "12100",
+      "kind": "ports",
+      "name": "ports",
+      "reserved": [],
+      "size": null,
+      "to": "12999"
+    },
+    {
+      "from": "+15550000000",
+      "kind": "block",
+      "name": "stage-phones",
+      "reserved": [
+        {
+          "from": "+15550009900",
+          "to": "+15550009999"
+        }
+      ],
+      "size": 100,
+      "to": "+15550009999"
+    }
+  ],
+  "undone_at_ms": null,
+  "warnings": [
+    "the ephemeral range could not be read; not checked"
+  ]
+}

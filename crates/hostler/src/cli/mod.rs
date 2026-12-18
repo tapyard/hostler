@@ -9,6 +9,7 @@ pub mod machines;
 pub mod output;
 pub mod project;
 pub mod queue;
+pub mod ranges;
 pub mod resource_run;
 pub mod run;
 pub mod secret_run;
@@ -84,6 +85,8 @@ enum Command {
     Status(status::StatusArgs),
     /// This checkout's workspace id; claims belong to workspaces.
     Workspace(workspace::WorkspaceArgs),
+    /// This checkout's per-workspace values (Metro ports, number blocks) and the machine's pools.
+    Ranges(ranges::RangesArgs),
     /// Phones, emulators and simulators: register them, see who holds them, their installs.
     Devices(devices::DevicesArgs),
     /// Set this project up for hostler (preview; --write applies).
@@ -126,6 +129,7 @@ pub fn main() -> ExitCode {
         Command::Account(args) => account::main(args),
         Command::Status(args) => status::main(args),
         Command::Workspace(args) => workspace::main(args),
+        Command::Ranges(args) => ranges::main(args),
         Command::Devices(args) => devices::main(args),
         Command::Init(args) => init::main(args),
         Command::Doctor(args) => doctor::main(args),

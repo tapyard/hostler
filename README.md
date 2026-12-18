@@ -4,7 +4,7 @@ The resource coordinator for parallel AI agents. Several agents work on one mach
 compete for things it has only one of — CPU during a native build, a test phone, the screen, a
 test account. hostler hands those resources out in turn instead of letting the agents race.
 
-**Pre-release.** The CLI, service and macOS app use contract 8. Upgrade them together.
+**Pre-release.** The CLI, service and macOS app use contract 9. Upgrade them together.
 hostler coordinates heavy jobs, secrets, the screen, test accounts and devices (Android
 everywhere, iOS on macOS). It can also monitor and control your other computers.
 
@@ -195,12 +195,12 @@ command ends — or a **hold**:
 ```sh
 hostler hold screen                     # TTL 30 minutes: --ttl MIN, --while-parent, --while-pid PID
 hostler hold account qa-user
-hostler hold device pixel-9             # --boot for a shut-down AVD or simulator (headless)
+hostler hold device pixel-9-emu         # --boot for a shut-down AVD or simulator (headless)
 hostler hold renew <id>
 hostler release <id>
 hostler run --screen -- ./drive-the-gui
 hostler run --heavy --account qa-user -- ./integration
-hostler run --device auto:android -- ./gradlew connectedAndroidTest
+hostler run --heavy=gradle --device pixel-9-emu -- ./gradlew connectedAndroidTest
 hostler account set qa-user --field session   # a person; the value at a hidden prompt or on stdin
 ```
 
@@ -215,7 +215,8 @@ Seizing a live holder is `--force --confirmation <screen|name|device-alias>`, wh
 process using the resource first. An agent uses --force only with the operator's explicit permission.
 
 Account fields arrive as `HOSTLER_ACCOUNT_NAME` and `HOSTLER_ACCOUNT_<FIELD>` and are masked like
-secrets. There is no `account request` yet: a person sets accounts up. Claims belong to a workspace
+secrets. A person sets accounts up; an agent that needs one asks with `hostler account request
+<name> --field <field> --reason "<why>"` and waits for the person. Claims belong to a workspace
 (one checkout) and survive restarts and `git worktree move`. `hostler status` shows the heavy
 queue, every resource and the secrets database; `hostler guide holds`, `hostler guide screen`,
 `hostler guide accounts` and `hostler guide devices` are the full agent guides.
@@ -228,16 +229,19 @@ add, rename and remove AVDs and simulators:
 ```sh
 hostler devices tools --detect        # once, from the person's own shell
 hostler devices list                  # registered and new physical devices; --all for more
-hostler devices add SERIAL0001        # a person types the model
-hostler devices add Pixel_9           # an AVD or simulator: an agent may
-hostler run --device pixel-9 -- ./gradlew connectedAndroidTest
-hostler hold device pixel-9           # keep it across commands
-hostler hold device auto:ios:simulator --boot
-hostler devices forget-sessions pixel-9   # a person, while agent-device cannot be read
+hostler devices add Pixel_9 --alias pixel-9-emu   # an AVD or simulator: an agent may
+hostler run --heavy=gradle --device pixel-9-emu -- ./gradlew connectedAndroidTest
+hostler run --device pixel-9-emu -- adb shell getprop ro.product.model
+hostler hold device pixel-9-emu       # keep it across commands
+hostler hold device iphone-air-sim --boot
+hostler devices forget-sessions pixel-9-emu   # a person, while agent-device cannot be read
 ```
 
-`--device` takes an alias or id, or `auto`, `auto:<platform>`, `auto:<platform>:<kind>`; `auto`
-takes this workspace's live claim or reservation, then the first free compatible device. A named
+A person registers a physical phone with `hostler devices add <serial>` and types its model.
+Agents act on named emulators and simulators (`pixel-9-emu`, `iphone-air-sim`); physical phones
+and `auto` selection are the operator's choice. `--device` takes an alias or id, or `auto`,
+`auto:<platform>`, `auto:<platform>:<kind>`; `auto` takes this workspace's live claim or
+reservation, then the first free compatible device. A named
 device that is not connected is waited for, never substituted. `--boot` boots an existing AVD or
 simulator headless; hostler shuts it down 2 minutes after its last claim and session unless a hold
 keeps it. The command gets `HOSTLER_DEVICE_ID`, `HOSTLER_DEVICE_ALIAS`, `HOSTLER_DEVICE_PLATFORM`,

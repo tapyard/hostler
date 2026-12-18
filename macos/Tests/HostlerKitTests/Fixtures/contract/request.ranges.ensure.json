@@ -1,0 +1,18 @@
+{
+  "id": 91,
+  "method": "ranges.ensure",
+  "params": {
+    "declared": [
+      {
+        "name": "metro",
+        "pool": "ports",
+        "slots": [
+          "app",
+          "admin"
+        ]
+      }
+    ],
+    "path": "/work/app",
+    "workspace_id": "ws-1"
+  }
+}

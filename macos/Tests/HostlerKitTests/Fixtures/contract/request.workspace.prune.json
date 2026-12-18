@@ -1,0 +1,11 @@
+{
+  "id": 89,
+  "method": "workspace.prune",
+  "params": {
+    "dry_run": true,
+    "project": {
+      "common_dir": "/work/app/.git",
+      "name": "app"
+    }
+  }
+}

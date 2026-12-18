@@ -5,10 +5,14 @@
   "checking_sessions": true,
   "connected": true,
   "coredevice_id": null,
+  "endpoints": [
+    "192.0.2.10:5555"
+  ],
   "first_seen_ms": 1000,
   "hardware_id": "SERIAL0001",
   "kind": "physical",
   "last_seen_ms": 5000,
+  "manufacturer": "Google",
   "model": "Pixel 9",
   "name": null,
   "note": "on the left",

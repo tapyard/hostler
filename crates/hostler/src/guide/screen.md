@@ -14,21 +14,27 @@ hostler run --screen --secret API_KEY -- ./deploy-and-check
 ends, including on Ctrl+C. hostler does not capture the command's output; only `--secret` and
 `--account` add the masking wrapper, and then its stdout and stderr are pipes.
 
-A device is a separate claim: `hostler run --screen --device pixel-9 -- ./drive-and-test` takes
+A device is a separate claim: `hostler run --screen --device pixel-9-emu -- ./drive-and-test` takes
 both, one device per run; see `hostler guide devices`.
 
-Take an explicit **hold** when several commands must use the screen in turn:
+Take an explicit **hold** when several commands must use the screen in turn. Stop when the hold is
+not granted, and release it only after the last command:
 
 ```sh
-hostler hold screen            # TTL 30 minutes; release it with the id it prints
-hostler release <id>
+set -e
+GRANT=$(hostler hold screen --json)   # stops here when the screen is not granted (TTL 30 minutes)
+HOLD_ID=$(printf '%s' "$GRANT" | node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(0,"utf8")).data.id)')
 hostler run --screen -- ./first
 hostler run --screen -- ./second
+hostler release "$HOLD_ID"            # only after both commands
 ```
 
+When a command fails, `set -e` stops the script with the hold kept: release it with the id, or it
+ends at its TTL.
+
 Every `run --screen` in that workspace joins the hold instead of queueing, and the hold keeps the
-screen after each command. Release it when the GUI work is done: while you keep it, other
-workspaces wait.
+screen between the commands, so no other workspace drives the desktop in between. Release it when
+the GUI work is done: while you keep it, other workspaces wait.
 
 A second `run --screen` beside another screen lease of the same workspace waits; the screen is
 shared by a hold and by re-entrant nesting (a `hostler run` started inside a command that already

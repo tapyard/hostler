@@ -1,0 +1,8 @@
+{
+  "code": "range_pool_missing",
+  "details": {
+    "pool": "ports"
+  },
+  "message": "no pool named ports is defined on this machine; a person defines it. A person runs this; an agent asks the operator.",
+  "recovery": "hostler ranges pool set ports <A-B>"
+}

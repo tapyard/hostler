@@ -64,6 +64,7 @@ fn phone(serialno: &str) -> Identity {
         sdk: Some(35),
         avd_name: None,
         qemu: false,
+        manufacturer: None,
     }
 }
 
@@ -160,6 +161,162 @@ fn status_live_only_any_version() {
     ] {
         assert_eq!(parse_status(bad), None, "{}", String::from_utf8_lossy(bad));
     }
+}
+
+/// P8a H0 F2: agent-device 0.21.46's status (recorded from a per-phone daemon and a simulator
+/// session) reads as before. Its new `data.devices[]` repeats each claimed device and adds no
+/// claim: one claim per file, never two.
+#[test]
+fn status_0_21_46_reads_and_ignores_the_devices_array() {
+    let android = fixture("agent-device-status-0.21.46-statedir.json");
+    let raw: serde_json::Value = serde_json::from_slice(&android).unwrap();
+    assert_eq!(raw["data"]["devices"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        parse_status(&android).unwrap(),
+        vec![AdClaim {
+            device_id: "emulator-5554".into(),
+            platform: Some(Platform::Android),
+            platform_text: "android".into(),
+            kind: "emulator".into(),
+            name: "Pixel 9 Pro API 37".into(),
+            session: "p8-f1a".into(),
+            workspace: "/Users/dev/work/app".into(),
+            state_dir: "/Users/dev/state/ad/android-Pixel_9_Pro_API_37".into(),
+            pid: 44444,
+            start_time_text: "posix:1797600000000".into(),
+        }]
+    );
+    assert_eq!(
+        parse_status(&fixture("agent-device-status-0.21.46-ios.json")).unwrap(),
+        vec![AdClaim {
+            device_id: "00000000-0000-4000-8000-00000000000B".into(),
+            platform: Some(Platform::Ios),
+            platform_text: "ios".into(),
+            kind: "simulator".into(),
+            name: "iPhone Air".into(),
+            session: "p8-f2i".into(),
+            workspace: "/Users/dev/work/app".into(),
+            state_dir: "/Users/dev/state/ad/ios-sim".into(),
+            pid: 55555,
+            start_time_text: "posix:1797600000000".into(),
+        }]
+    );
+    assert_eq!(TARGET_VERSION, (0, 21, 46));
+    assert!(parse_version("0.21.36").unwrap() < TARGET_VERSION);
+    assert!(parse_version("0.21.46").unwrap() >= TARGET_VERSION);
+}
+
+/// P8a H0 F1, the assumption hostler's "in use" check rests on: agent-device 0.21.46 writes a
+/// daemon's claim under `$HOME/.agent-device/device-claims`, whatever its state dir. The recorded
+/// layout (names only) is laid out on disk, and the production selection (`resolve_claims_dir`)
+/// is given a home and a different state dir (R1 H3-9): with the claim under the home, the in-use
+/// check runs; with the layout reversed (claims under the state dir only), it does not.
+#[test]
+fn claims_live_under_home_whatever_the_state_dir() {
+    let recorded: serde_json::Value =
+        serde_json::from_slice(&fixture("agent-device-claims-0.21.46.json")).unwrap();
+    assert_eq!(recorded["agentDevice"], "0.21.46");
+    assert_eq!(recorded["claimFilesUnderStateDir"], serde_json::json!([]));
+    let files = recorded["claimFilesUnderHome"].as_array().unwrap();
+    assert_eq!(files.len(), 1);
+    let file = Path::new(files[0].as_str().unwrap());
+    // The claim records its daemon's state dir and workspace; it is not found by them.
+    let keys: Vec<&str> = recorded["claimKeys"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|k| k.as_str().unwrap())
+        .collect();
+    for key in ["stateDir", "workspace", "session", "device"] {
+        assert!(keys.contains(&key), "{key}: {keys:?}");
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let state = tmp.path().join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    let env = |home: &Path, state: &Path| ClaimsEnv {
+        test_home: None,
+        fake_tools: false,
+        home: Some(home.into()),
+        userprofile: None,
+        state_dir: Some(state.into()),
+    };
+    let in_use = |e: &ClaimsEnv| in_use_at(resolve_claims_dir(e, false, false));
+
+    // As recorded: the claim file under the home, nothing under the state dir.
+    let claim = home.join(file);
+    std::fs::create_dir_all(claim.parent().unwrap()).unwrap();
+    std::fs::write(&claim, "{}").unwrap();
+    let recorded_env = env(&home, &state);
+    assert_eq!(
+        resolve_claims_dir(&recorded_env, false, false),
+        ClaimsDir::At(home.join(".agent-device").join("device-claims"))
+    );
+    assert_eq!(in_use(&recorded_env), Ok(true));
+
+    // Reversed: claims only under the state dir (either shape), none under the home.
+    let reversed_home = tmp.path().join("reversed-home");
+    std::fs::create_dir_all(&reversed_home).unwrap();
+    for dir in [
+        state.join("device-claims"),
+        state.join(".agent-device").join("device-claims"),
+    ] {
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("claim.json"), "{}").unwrap();
+    }
+    assert_eq!(in_use(&env(&reversed_home, &state)), Ok(false));
+
+    // Windows reads USERPROFILE, never HOME; elsewhere HOME, never USERPROFILE.
+    let both = ClaimsEnv {
+        home: Some(reversed_home.clone().into()),
+        userprofile: Some(home.clone().into()),
+        ..env(&reversed_home, &state)
+    };
+    assert_eq!(in_use_at(resolve_claims_dir(&both, true, false)), Ok(true));
+    assert_eq!(
+        in_use_at(resolve_claims_dir(&both, false, false)),
+        Ok(false)
+    );
+    let no_profile = ClaimsEnv {
+        userprofile: None,
+        ..env(&home, &state)
+    };
+    assert_eq!(
+        resolve_claims_dir(&no_profile, true, false),
+        ClaimsDir::Unknown
+    );
+
+    // The debug-only hooks apply in debug builds only.
+    let hooks = ClaimsEnv {
+        test_home: Some(tmp.path().join("test-home").into()),
+        fake_tools: true,
+        ..env(&home, &state)
+    };
+    assert_eq!(
+        resolve_claims_dir(&hooks, false, true),
+        ClaimsDir::At(tmp.path().join("test-home").join("device-claims"))
+    );
+    assert_eq!(
+        resolve_claims_dir(
+            &ClaimsEnv {
+                test_home: None,
+                ..hooks
+            },
+            false,
+            true
+        ),
+        ClaimsDir::NotHere
+    );
+    let hooks = ClaimsEnv {
+        test_home: Some(tmp.path().join("test-home").into()),
+        fake_tools: true,
+        ..env(&home, &state)
+    };
+    assert_eq!(
+        in_use_at(resolve_claims_dir(&hooks, false, false)),
+        Ok(true)
+    );
 }
 
 #[test]
@@ -901,6 +1058,7 @@ fn emulator(avd: &str) -> Identity {
         sdk: Some(35),
         avd_name: Some(avd.into()),
         qemu: true,
+        manufacturer: None,
     }
 }
 

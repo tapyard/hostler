@@ -72,7 +72,9 @@ fn rank(d: &DeviceInfo) -> (u8, u8) {
 }
 
 /// The catalog entry of every registered device. `display` is the alias, the `--confirmation`
-/// token (T1-3).
+/// token (T1-3). Its attributes: platform, kind, model, ready, transport; `hardware_id` and
+/// `manufacturer` when known (P8a H1c); Android's current `serial`, iOS's `udid`, and the
+/// `agent_device_id`.
 pub fn entries(devices: &[DeviceInfo]) -> Vec<ResourceInfo> {
     let mut registered: Vec<&DeviceInfo> = devices.iter().filter(|d| d.registered).collect();
     registered.sort_by(|a, b| {
@@ -94,6 +96,13 @@ pub fn entries(devices: &[DeviceInfo]) -> Vec<ResourceInfo> {
                         .to_owned(),
                 ),
             ]);
+            // P8a H1c: only when known.
+            if !d.hardware_id.trim().is_empty() {
+                attributes.insert("hardware_id".into(), d.hardware_id.clone());
+            }
+            if let Some(manufacturer) = d.manufacturer.as_ref().filter(|m| !m.trim().is_empty()) {
+                attributes.insert("manufacturer".into(), manufacturer.clone());
+            }
             match d.platform {
                 Platform::Android => {
                     if let Some(t) = current {
@@ -167,6 +176,9 @@ mod tests {
             checking_sessions: false,
             first_seen_ms: 0,
             last_seen_ms: 0,
+            standing: None,
+            manufacturer: None,
+            endpoints: Vec::new(),
         }
     }
 
@@ -315,5 +327,48 @@ mod tests {
         let e = &entries(&[sim])[0];
         assert_eq!(e.attributes["udid"], "SIM-1");
         assert_eq!(e.attributes["agent_device_id"], "SIM-1");
+    }
+
+    /// P8a H1c: `hardware_id` and `manufacturer`, each only when known.
+    #[test]
+    fn attributes_carry_the_hardware_id_and_a_known_manufacturer() {
+        let mut phone = device(
+            "device:android:R5CT000TEST",
+            Some("galaxy"),
+            DeviceKind::Physical,
+            Some(TransportKind::Usb),
+            true,
+            true,
+        );
+        phone.manufacturer = Some("samsung".into());
+        let e = &entries(std::slice::from_ref(&phone))[0];
+        assert_eq!(e.attributes["hardware_id"], "R5CT000TEST");
+        assert_eq!(e.attributes["manufacturer"], "samsung");
+        assert_eq!(e.attributes["serial"], "R5CT000TEST-addr");
+
+        // Not known: no key at all (not an empty value).
+        for unknown in [None, Some(String::new())] {
+            phone.manufacturer = unknown;
+            let e = &entries(std::slice::from_ref(&phone))[0];
+            assert!(!e.attributes.contains_key("manufacturer"), "{e:?}");
+            assert_eq!(e.attributes["hardware_id"], "R5CT000TEST");
+        }
+        phone.hardware_id = String::new();
+        let e = &entries(std::slice::from_ref(&phone))[0];
+        assert!(!e.attributes.contains_key("hardware_id"), "{e:?}");
+
+        let mut sim = device(
+            "device:ios:SIM-1",
+            Some("sim"),
+            DeviceKind::Simulator,
+            Some(TransportKind::Simulator),
+            true,
+            true,
+        );
+        sim.manufacturer = Some("Apple".into());
+        let e = &entries(&[sim])[0];
+        assert_eq!(e.attributes["hardware_id"], "SIM-1");
+        assert_eq!(e.attributes["manufacturer"], "Apple");
+        assert_eq!(e.attributes["udid"], "SIM-1");
     }
 }

@@ -69,7 +69,14 @@ fn start(home: &Home, tools: &FakeTools, extra: &[(&str, &str)]) {
 }
 
 fn list(home: &Home, all: bool) -> DevicesSnapshot {
-    serde_json::from_value(home.call(Request::DevicesList { all }).unwrap()).unwrap()
+    serde_json::from_value(
+        home.call(Request::DevicesList {
+            all,
+            workspace_id: None,
+        })
+        .unwrap(),
+    )
+    .unwrap()
 }
 
 /// Polls `devices.list --all` until `done` holds, at most 20 s.

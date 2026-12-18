@@ -7,7 +7,7 @@ import Foundation
 
 /// The contract's version and frame limit (`CONTRACT_VERSION`, `MAX_FRAME_BYTES`).
 public enum Contract {
-    public static let version: UInt32 = 8
+    public static let version: UInt32 = 9
     public static let maxFrameBytes = 8388608
 }
 
@@ -102,6 +102,17 @@ public enum HostlerMethod: String, Sendable, CaseIterable {
     case secretsImportPreview = "secrets.import_preview"
     case secretsImportArchive = "secrets.import_archive"
     case serviceUpdateCheck = "service.update_check"
+    case workspaceLookup = "workspace.lookup"
+    case workspaceForget = "workspace.forget"
+    case workspacePrune = "workspace.prune"
+    case rangesShow = "ranges.show"
+    case rangesEnsure = "ranges.ensure"
+    case rangesList = "ranges.list"
+    case rangesReassign = "ranges.reassign"
+    case rangesPoolDefine = "ranges.pool_define"
+    case rangesPoolSet = "ranges.pool_set"
+    case rangesImport = "ranges.import"
+    case rangesImportUndo = "ranges.import_undo"
 }
 
 /// One row of the method table (`contract/methods.rs`).
@@ -294,6 +305,28 @@ extension HostlerMethod {
             MethodSpec(method: .secretsImportArchive, timeout: .milliseconds(120000), gated: false, app: true, sensitiveRequest: true, sensitiveAnswer: false)
         case .serviceUpdateCheck:
             MethodSpec(method: .serviceUpdateCheck, timeout: .milliseconds(30000), gated: false, app: true, sensitiveRequest: false, sensitiveAnswer: false)
+        case .workspaceLookup:
+            MethodSpec(method: .workspaceLookup, timeout: .milliseconds(5000), gated: false, app: false, sensitiveRequest: false, sensitiveAnswer: false)
+        case .workspaceForget:
+            MethodSpec(method: .workspaceForget, timeout: .milliseconds(60000), gated: false, app: false, sensitiveRequest: false, sensitiveAnswer: false)
+        case .workspacePrune:
+            MethodSpec(method: .workspacePrune, timeout: .milliseconds(60000), gated: false, app: false, sensitiveRequest: false, sensitiveAnswer: false)
+        case .rangesShow:
+            MethodSpec(method: .rangesShow, timeout: .milliseconds(5000), gated: false, app: false, sensitiveRequest: false, sensitiveAnswer: false)
+        case .rangesEnsure:
+            MethodSpec(method: .rangesEnsure, timeout: .milliseconds(60000), gated: false, app: false, sensitiveRequest: false, sensitiveAnswer: false)
+        case .rangesList:
+            MethodSpec(method: .rangesList, timeout: .milliseconds(5000), gated: false, app: false, sensitiveRequest: false, sensitiveAnswer: false)
+        case .rangesReassign:
+            MethodSpec(method: .rangesReassign, timeout: .milliseconds(60000), gated: false, app: false, sensitiveRequest: false, sensitiveAnswer: false)
+        case .rangesPoolDefine:
+            MethodSpec(method: .rangesPoolDefine, timeout: .milliseconds(60000), gated: false, app: false, sensitiveRequest: false, sensitiveAnswer: false)
+        case .rangesPoolSet:
+            MethodSpec(method: .rangesPoolSet, timeout: .milliseconds(60000), gated: false, app: false, sensitiveRequest: false, sensitiveAnswer: false)
+        case .rangesImport:
+            MethodSpec(method: .rangesImport, timeout: .milliseconds(60000), gated: false, app: false, sensitiveRequest: false, sensitiveAnswer: false)
+        case .rangesImportUndo:
+            MethodSpec(method: .rangesImportUndo, timeout: .milliseconds(60000), gated: false, app: false, sensitiveRequest: false, sensitiveAnswer: false)
         }
     }
 }
@@ -388,6 +421,17 @@ extension Request {
         case .secretsImportPreview: .secretsImportPreview
         case .secretsImportArchive: .secretsImportArchive
         case .serviceUpdateCheck: .serviceUpdateCheck
+        case .workspaceLookup: .workspaceLookup
+        case .workspaceForget: .workspaceForget
+        case .workspacePrune: .workspacePrune
+        case .rangesShow: .rangesShow
+        case .rangesEnsure: .rangesEnsure
+        case .rangesList: .rangesList
+        case .rangesReassign: .rangesReassign
+        case .rangesPoolDefine: .rangesPoolDefine
+        case .rangesPoolSet: .rangesPoolSet
+        case .rangesImport: .rangesImport
+        case .rangesImportUndo: .rangesImportUndo
         }
     }
 }
@@ -504,7 +548,7 @@ extension HostlerClient {
     }
 
     /// `workspace.list`, at most 5 s.
-    public func workspaceList() async throws(HostlerCallError) -> [WorkspaceInfo] {
+    public func workspaceList() async throws(HostlerCallError) -> [WorkspaceListItem] {
         try await answer(.workspaceList)
     }
 
@@ -559,13 +603,13 @@ extension HostlerClient {
     }
 
     /// `devices.list`, at most 5 s.
-    public func devicesList(all: Bool) async throws(HostlerCallError) -> DevicesSnapshot {
-        try await answer(.devicesList(all: all))
+    public func devicesList(all: Bool, workspaceId: String? = nil) async throws(HostlerCallError) -> DevicesSnapshot {
+        try await answer(.devicesList(all: all, workspaceId: workspaceId))
     }
 
     /// `devices.show`, at most 10 s.
-    public func devicesShow(device: String, freshSessions: Bool) async throws(HostlerCallError) -> DeviceDetail {
-        try await answer(.devicesShow(device: device, freshSessions: freshSessions))
+    public func devicesShow(device: String, freshSessions: Bool, workspaceId: String? = nil) async throws(HostlerCallError) -> DeviceDetail {
+        try await answer(.devicesShow(device: device, freshSessions: freshSessions, workspaceId: workspaceId))
     }
 
     /// `devices.resolve`, at most 5 s.
@@ -2065,8 +2109,11 @@ public struct DeviceInfo: Codable, Sendable, Equatable {
     public var checkingSessions: Bool
     public var firstSeenMs: Int64
     public var lastSeenMs: Int64
+    public var manufacturer: String?
+    public var endpoints: [String]
+    public var standing: WorkspaceStanding?
 
-    public init(resource: ResourceId, hardwareId: String, platform: Platform, kind: DeviceKind, registered: Bool, alias: String? = nil, aliasByPerson: Bool, model: String, name: String? = nil, osVersion: String? = nil, note: String? = nil, connected: Bool, ready: Bool, transports: [Transport], coredeviceId: String? = nil, telemetry: Telemetry? = nil, bootedByHostler: Bool, shuttingDown: Bool, removing: Bool, sessions: [AgentDeviceSession], checkingSessions: Bool, firstSeenMs: Int64, lastSeenMs: Int64) {
+    public init(resource: ResourceId, hardwareId: String, platform: Platform, kind: DeviceKind, registered: Bool, alias: String? = nil, aliasByPerson: Bool, model: String, name: String? = nil, osVersion: String? = nil, note: String? = nil, connected: Bool, ready: Bool, transports: [Transport], coredeviceId: String? = nil, telemetry: Telemetry? = nil, bootedByHostler: Bool, shuttingDown: Bool, removing: Bool, sessions: [AgentDeviceSession], checkingSessions: Bool, firstSeenMs: Int64, lastSeenMs: Int64, manufacturer: String? = nil, endpoints: [String], standing: WorkspaceStanding? = nil) {
         self.resource = resource
         self.hardwareId = hardwareId
         self.platform = platform
@@ -2090,6 +2137,9 @@ public struct DeviceInfo: Codable, Sendable, Equatable {
         self.checkingSessions = checkingSessions
         self.firstSeenMs = firstSeenMs
         self.lastSeenMs = lastSeenMs
+        self.manufacturer = manufacturer
+        self.endpoints = endpoints
+        self.standing = standing
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -2116,6 +2166,9 @@ public struct DeviceInfo: Codable, Sendable, Equatable {
         case checkingSessions = "checking_sessions"
         case firstSeenMs = "first_seen_ms"
         case lastSeenMs = "last_seen_ms"
+        case manufacturer
+        case endpoints
+        case standing
     }
 
     public init(from decoder: any Decoder) throws {
@@ -2143,6 +2196,9 @@ public struct DeviceInfo: Codable, Sendable, Equatable {
         self.checkingSessions = try container.decode(Bool.self, forKey: .checkingSessions)
         self.firstSeenMs = try container.decode(Int64.self, forKey: .firstSeenMs)
         self.lastSeenMs = try container.decode(Int64.self, forKey: .lastSeenMs)
+        self.manufacturer = try container.decodeIfPresent(String.self, forKey: .manufacturer)
+        self.endpoints = try container.decode([String].self, forKey: .endpoints)
+        self.standing = try container.decodeIfPresent(WorkspaceStanding.self, forKey: .standing)
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -2170,6 +2226,9 @@ public struct DeviceInfo: Codable, Sendable, Equatable {
         try container.encode(self.checkingSessions, forKey: .checkingSessions)
         try container.encode(self.firstSeenMs, forKey: .firstSeenMs)
         try container.encode(self.lastSeenMs, forKey: .lastSeenMs)
+        try container.encode(self.manufacturer, forKey: .manufacturer)
+        try container.encode(self.endpoints, forKey: .endpoints)
+        try container.encodeIfPresent(self.standing, forKey: .standing)
     }
 }
 
@@ -2461,6 +2520,9 @@ public enum ErrorCode: String, Codable, Sendable, CaseIterable {
     case proofLimited = "proof_limited"
     case stopFailed = "stop_failed"
     case powerFailed = "power_failed"
+    case rangePoolMissing = "range_pool_missing"
+    case rangeExhausted = "range_exhausted"
+    case rangeConflict = "range_conflict"
 }
 
 public enum Event: Codable, Sendable, Equatable {
@@ -4883,6 +4945,748 @@ public struct QueueStopOutcome: Codable, Sendable, Equatable {
     }
 }
 
+public struct RangeAllocation: Codable, Sendable, Equatable {
+    public var workspaceId: String
+    public var workspacePath: String
+    public var range: String
+    public var pool: String
+    public var slots: [RangeSlotValue]
+    public var generation: UInt64
+    public var allocatedAtMs: Int64
+    public var importId: String?
+
+    public init(workspaceId: String, workspacePath: String, range: String, pool: String, slots: [RangeSlotValue], generation: UInt64, allocatedAtMs: Int64, importId: String? = nil) {
+        self.workspaceId = workspaceId
+        self.workspacePath = workspacePath
+        self.range = range
+        self.pool = pool
+        self.slots = slots
+        self.generation = generation
+        self.allocatedAtMs = allocatedAtMs
+        self.importId = importId
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case workspaceId = "workspace_id"
+        case workspacePath = "workspace_path"
+        case range
+        case pool
+        case slots
+        case generation
+        case allocatedAtMs = "allocated_at_ms"
+        case importId = "import_id"
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.workspaceId = try container.decode(String.self, forKey: .workspaceId)
+        self.workspacePath = try container.decode(String.self, forKey: .workspacePath)
+        self.range = try container.decode(String.self, forKey: .range)
+        self.pool = try container.decode(String.self, forKey: .pool)
+        self.slots = try container.decode([RangeSlotValue].self, forKey: .slots)
+        self.generation = try container.decode(UInt64.self, forKey: .generation)
+        self.allocatedAtMs = try container.decode(Int64.self, forKey: .allocatedAtMs)
+        self.importId = try container.decodeIfPresent(String.self, forKey: .importId)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.workspaceId, forKey: .workspaceId)
+        try container.encode(self.workspacePath, forKey: .workspacePath)
+        try container.encode(self.range, forKey: .range)
+        try container.encode(self.pool, forKey: .pool)
+        try container.encode(self.slots, forKey: .slots)
+        try container.encode(self.generation, forKey: .generation)
+        try container.encode(self.allocatedAtMs, forKey: .allocatedAtMs)
+        try container.encode(self.importId, forKey: .importId)
+    }
+}
+
+public struct RangeBurnRun: Codable, Sendable, Equatable {
+    public var pool: String
+    public var from: String
+    public var to: String
+
+    public init(pool: String, from: String, to: String) {
+        self.pool = pool
+        self.from = from
+        self.to = to
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case pool
+        case from
+        case to
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.pool = try container.decode(String.self, forKey: .pool)
+        self.from = try container.decode(String.self, forKey: .from)
+        self.to = try container.decode(String.self, forKey: .to)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.pool, forKey: .pool)
+        try container.encode(self.from, forKey: .from)
+        try container.encode(self.to, forKey: .to)
+    }
+}
+
+public struct RangeDecl: Codable, Sendable, Equatable {
+    public var name: String
+    public var pool: String
+    public var slots: [String]
+
+    public init(name: String, pool: String, slots: [String]) {
+        self.name = name
+        self.pool = pool
+        self.slots = slots
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case name
+        case pool
+        case slots
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.name = try container.decode(String.self, forKey: .name)
+        self.pool = try container.decode(String.self, forKey: .pool)
+        self.slots = try container.decode([String].self, forKey: .slots)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.name, forKey: .name)
+        try container.encode(self.pool, forKey: .pool)
+        try container.encode(self.slots, forKey: .slots)
+    }
+}
+
+public enum RangeDefinedBy: String, Codable, Sendable, CaseIterable {
+    case person
+    case `import`
+}
+
+public struct RangeImportBinding: Codable, Sendable, Equatable {
+    public var path: String
+    public var ranges: [RangeImportValues]
+
+    public init(path: String, ranges: [RangeImportValues]) {
+        self.path = path
+        self.ranges = ranges
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case path
+        case ranges
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.path = try container.decode(String.self, forKey: .path)
+        self.ranges = try container.decode([RangeImportValues].self, forKey: .ranges)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.path, forKey: .path)
+        try container.encode(self.ranges, forKey: .ranges)
+    }
+}
+
+public struct RangeImportManifest: Codable, Sendable, Equatable {
+    public var pools: [RangePoolDefinition]
+    public var burn: [RangeBurnRun]
+    public var bindings: [RangeImportBinding]
+
+    public init(pools: [RangePoolDefinition], burn: [RangeBurnRun], bindings: [RangeImportBinding]) {
+        self.pools = pools
+        self.burn = burn
+        self.bindings = bindings
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case pools
+        case burn
+        case bindings
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.pools = try container.decode([RangePoolDefinition].self, forKey: .pools)
+        self.burn = try container.decode([RangeBurnRun].self, forKey: .burn)
+        self.bindings = try container.decode([RangeImportBinding].self, forKey: .bindings)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.pools, forKey: .pools)
+        try container.encode(self.burn, forKey: .burn)
+        try container.encode(self.bindings, forKey: .bindings)
+    }
+}
+
+public struct RangeImportRecord: Codable, Sendable, Equatable {
+    public var id: String
+    public var manifestSha256: String
+    public var atMs: Int64
+    public var undoneAtMs: Int64?
+    public var alreadyImported: Bool
+    public var pools: [RangePoolDefinition]
+    public var allocations: [RangeAllocation]
+    public var burned: UInt64
+    public var warnings: [String]
+
+    public init(id: String, manifestSha256: String, atMs: Int64, undoneAtMs: Int64? = nil, alreadyImported: Bool, pools: [RangePoolDefinition], allocations: [RangeAllocation], burned: UInt64, warnings: [String]) {
+        self.id = id
+        self.manifestSha256 = manifestSha256
+        self.atMs = atMs
+        self.undoneAtMs = undoneAtMs
+        self.alreadyImported = alreadyImported
+        self.pools = pools
+        self.allocations = allocations
+        self.burned = burned
+        self.warnings = warnings
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case manifestSha256 = "manifest_sha256"
+        case atMs = "at_ms"
+        case undoneAtMs = "undone_at_ms"
+        case alreadyImported = "already_imported"
+        case pools
+        case allocations
+        case burned
+        case warnings
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try container.decode(String.self, forKey: .id)
+        self.manifestSha256 = try container.decode(String.self, forKey: .manifestSha256)
+        self.atMs = try container.decode(Int64.self, forKey: .atMs)
+        self.undoneAtMs = try container.decodeIfPresent(Int64.self, forKey: .undoneAtMs)
+        self.alreadyImported = try container.decode(Bool.self, forKey: .alreadyImported)
+        self.pools = try container.decode([RangePoolDefinition].self, forKey: .pools)
+        self.allocations = try container.decode([RangeAllocation].self, forKey: .allocations)
+        self.burned = try container.decode(UInt64.self, forKey: .burned)
+        self.warnings = try container.decode([String].self, forKey: .warnings)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.id, forKey: .id)
+        try container.encode(self.manifestSha256, forKey: .manifestSha256)
+        try container.encode(self.atMs, forKey: .atMs)
+        try container.encode(self.undoneAtMs, forKey: .undoneAtMs)
+        try container.encode(self.alreadyImported, forKey: .alreadyImported)
+        try container.encode(self.pools, forKey: .pools)
+        try container.encode(self.allocations, forKey: .allocations)
+        try container.encode(self.burned, forKey: .burned)
+        try container.encode(self.warnings, forKey: .warnings)
+    }
+}
+
+public struct RangeImportValues: Codable, Sendable, Equatable {
+    public var range: String
+    public var pool: String
+    public var slots: [RangeSlotValue]
+
+    public init(range: String, pool: String, slots: [RangeSlotValue]) {
+        self.range = range
+        self.pool = pool
+        self.slots = slots
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case range
+        case pool
+        case slots
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.range = try container.decode(String.self, forKey: .range)
+        self.pool = try container.decode(String.self, forKey: .pool)
+        self.slots = try container.decode([RangeSlotValue].self, forKey: .slots)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.range, forKey: .range)
+        try container.encode(self.pool, forKey: .pool)
+        try container.encode(self.slots, forKey: .slots)
+    }
+}
+
+public struct RangePool: Codable, Sendable, Equatable {
+    public var definition: RangePoolDefinition
+    public var highWater: String?
+    public var definedBy: RangeDefinedBy
+    public var importId: String?
+
+    public init(definition: RangePoolDefinition, highWater: String? = nil, definedBy: RangeDefinedBy, importId: String? = nil) {
+        self.definition = definition
+        self.highWater = highWater
+        self.definedBy = definedBy
+        self.importId = importId
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case definition
+        case highWater = "high_water"
+        case definedBy = "defined_by"
+        case importId = "import_id"
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.definition = try container.decode(RangePoolDefinition.self, forKey: .definition)
+        self.highWater = try container.decodeIfPresent(String.self, forKey: .highWater)
+        self.definedBy = try container.decode(RangeDefinedBy.self, forKey: .definedBy)
+        self.importId = try container.decodeIfPresent(String.self, forKey: .importId)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.definition, forKey: .definition)
+        try container.encode(self.highWater, forKey: .highWater)
+        try container.encode(self.definedBy, forKey: .definedBy)
+        try container.encode(self.importId, forKey: .importId)
+    }
+}
+
+public struct RangePoolDefine: Codable, Sendable, Equatable {
+    public var definition: RangePoolDefinition
+    public var evict: [String]
+    public var person: Bool
+
+    public init(definition: RangePoolDefinition, evict: [String], person: Bool) {
+        self.definition = definition
+        self.evict = evict
+        self.person = person
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case definition
+        case evict
+        case person
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.definition = try container.decode(RangePoolDefinition.self, forKey: .definition)
+        self.evict = try container.decode([String].self, forKey: .evict)
+        self.person = try container.decode(Bool.self, forKey: .person)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.definition, forKey: .definition)
+        try container.encode(self.evict, forKey: .evict)
+        try container.encode(self.person, forKey: .person)
+    }
+}
+
+public struct RangePoolDefinition: Codable, Sendable, Equatable {
+    public var name: String
+    public var kind: RangePoolKind
+    public var from: String
+    public var to: String
+    public var size: UInt64?
+    public var reserved: [RangeRun]
+
+    public init(name: String, kind: RangePoolKind, from: String, to: String, size: UInt64? = nil, reserved: [RangeRun]) {
+        self.name = name
+        self.kind = kind
+        self.from = from
+        self.to = to
+        self.size = size
+        self.reserved = reserved
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case name
+        case kind
+        case from
+        case to
+        case size
+        case reserved
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.name = try container.decode(String.self, forKey: .name)
+        self.kind = try container.decode(RangePoolKind.self, forKey: .kind)
+        self.from = try container.decode(String.self, forKey: .from)
+        self.to = try container.decode(String.self, forKey: .to)
+        self.size = try container.decodeIfPresent(UInt64.self, forKey: .size)
+        self.reserved = try container.decode([RangeRun].self, forKey: .reserved)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.name, forKey: .name)
+        try container.encode(self.kind, forKey: .kind)
+        try container.encode(self.from, forKey: .from)
+        try container.encode(self.to, forKey: .to)
+        try container.encode(self.size, forKey: .size)
+        try container.encode(self.reserved, forKey: .reserved)
+    }
+}
+
+public enum RangePoolKind: String, Codable, Sendable, CaseIterable {
+    case ports
+    case block
+}
+
+public struct RangePoolOutcome: Codable, Sendable, Equatable {
+    public var pool: RangePool
+    public var evicted: [RangeAllocation]
+    public var warnings: [String]
+
+    public init(pool: RangePool, evicted: [RangeAllocation], warnings: [String]) {
+        self.pool = pool
+        self.evicted = evicted
+        self.warnings = warnings
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case pool
+        case evicted
+        case warnings
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.pool = try container.decode(RangePool.self, forKey: .pool)
+        self.evicted = try container.decode([RangeAllocation].self, forKey: .evicted)
+        self.warnings = try container.decode([String].self, forKey: .warnings)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.pool, forKey: .pool)
+        try container.encode(self.evicted, forKey: .evicted)
+        try container.encode(self.warnings, forKey: .warnings)
+    }
+}
+
+public struct RangePoolSet: Codable, Sendable, Equatable {
+    public var name: String
+    public var from: String
+    public var to: String
+    public var evict: [String]
+    public var person: Bool
+
+    public init(name: String, from: String, to: String, evict: [String], person: Bool) {
+        self.name = name
+        self.from = from
+        self.to = to
+        self.evict = evict
+        self.person = person
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case name
+        case from
+        case to
+        case evict
+        case person
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.name = try container.decode(String.self, forKey: .name)
+        self.from = try container.decode(String.self, forKey: .from)
+        self.to = try container.decode(String.self, forKey: .to)
+        self.evict = try container.decode([String].self, forKey: .evict)
+        self.person = try container.decode(Bool.self, forKey: .person)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.name, forKey: .name)
+        try container.encode(self.from, forKey: .from)
+        try container.encode(self.to, forKey: .to)
+        try container.encode(self.evict, forKey: .evict)
+        try container.encode(self.person, forKey: .person)
+    }
+}
+
+public struct RangeReassignOutcome: Codable, Sendable, Equatable {
+    public var allocation: RangeAllocation
+    public var retired: [RangeSlotValue]
+
+    public init(allocation: RangeAllocation, retired: [RangeSlotValue]) {
+        self.allocation = allocation
+        self.retired = retired
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case allocation
+        case retired
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.allocation = try container.decode(RangeAllocation.self, forKey: .allocation)
+        self.retired = try container.decode([RangeSlotValue].self, forKey: .retired)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.allocation, forKey: .allocation)
+        try container.encode(self.retired, forKey: .retired)
+    }
+}
+
+public struct RangeRun: Codable, Sendable, Equatable {
+    public var from: String
+    public var to: String
+
+    public init(from: String, to: String) {
+        self.from = from
+        self.to = to
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case from
+        case to
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.from = try container.decode(String.self, forKey: .from)
+        self.to = try container.decode(String.self, forKey: .to)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.from, forKey: .from)
+        try container.encode(self.to, forKey: .to)
+    }
+}
+
+public struct RangeSlotValue: Codable, Sendable, Equatable {
+    public var slot: String
+    public var value: String
+    public var last: String?
+
+    public init(slot: String, value: String, last: String? = nil) {
+        self.slot = slot
+        self.value = value
+        self.last = last
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case slot
+        case value
+        case last
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.slot = try container.decode(String.self, forKey: .slot)
+        self.value = try container.decode(String.self, forKey: .value)
+        self.last = try container.decodeIfPresent(String.self, forKey: .last)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.slot, forKey: .slot)
+        try container.encode(self.value, forKey: .value)
+        try container.encode(self.last, forKey: .last)
+    }
+}
+
+public struct RangesEnsure: Codable, Sendable, Equatable {
+    public var workspaceId: String
+    public var path: String
+    public var declared: [RangeDecl]
+
+    public init(workspaceId: String, path: String, declared: [RangeDecl]) {
+        self.workspaceId = workspaceId
+        self.path = path
+        self.declared = declared
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case workspaceId = "workspace_id"
+        case path
+        case declared
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.workspaceId = try container.decode(String.self, forKey: .workspaceId)
+        self.path = try container.decode(String.self, forKey: .path)
+        self.declared = try container.decode([RangeDecl].self, forKey: .declared)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.workspaceId, forKey: .workspaceId)
+        try container.encode(self.path, forKey: .path)
+        try container.encode(self.declared, forKey: .declared)
+    }
+}
+
+public struct RangesImport: Codable, Sendable, Equatable {
+    public var manifest: RangeImportManifest
+    public var person: Bool
+
+    public init(manifest: RangeImportManifest, person: Bool) {
+        self.manifest = manifest
+        self.person = person
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case manifest
+        case person
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.manifest = try container.decode(RangeImportManifest.self, forKey: .manifest)
+        self.person = try container.decode(Bool.self, forKey: .person)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.manifest, forKey: .manifest)
+        try container.encode(self.person, forKey: .person)
+    }
+}
+
+public struct RangesImportUndo: Codable, Sendable, Equatable {
+    public var importId: String
+    public var person: Bool
+
+    public init(importId: String, person: Bool) {
+        self.importId = importId
+        self.person = person
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case importId = "import_id"
+        case person
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.importId = try container.decode(String.self, forKey: .importId)
+        self.person = try container.decode(Bool.self, forKey: .person)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.importId, forKey: .importId)
+        try container.encode(self.person, forKey: .person)
+    }
+}
+
+public struct RangesReassign: Codable, Sendable, Equatable {
+    public var workspaceId: String
+    public var path: String
+    public var range: RangeDecl
+
+    public init(workspaceId: String, path: String, range: RangeDecl) {
+        self.workspaceId = workspaceId
+        self.path = path
+        self.range = range
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case workspaceId = "workspace_id"
+        case path
+        case range
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.workspaceId = try container.decode(String.self, forKey: .workspaceId)
+        self.path = try container.decode(String.self, forKey: .path)
+        self.range = try container.decode(RangeDecl.self, forKey: .range)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.workspaceId, forKey: .workspaceId)
+        try container.encode(self.path, forKey: .path)
+        try container.encode(self.range, forKey: .range)
+    }
+}
+
+public struct RangesShow: Codable, Sendable, Equatable {
+    public var workspaceId: String?
+    public var declared: [RangeDecl]
+
+    public init(workspaceId: String? = nil, declared: [RangeDecl]) {
+        self.workspaceId = workspaceId
+        self.declared = declared
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case workspaceId = "workspace_id"
+        case declared
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.workspaceId = try container.decodeIfPresent(String.self, forKey: .workspaceId)
+        self.declared = try container.decode([RangeDecl].self, forKey: .declared)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.workspaceId, forKey: .workspaceId)
+        try container.encode(self.declared, forKey: .declared)
+    }
+}
+
+public struct RangesView: Codable, Sendable, Equatable {
+    public var workspaceId: String?
+    public var allocations: [RangeAllocation]
+    public var missing: [RangeDecl]
+    public var pools: [RangePool]
+
+    public init(workspaceId: String? = nil, allocations: [RangeAllocation], missing: [RangeDecl], pools: [RangePool]) {
+        self.workspaceId = workspaceId
+        self.allocations = allocations
+        self.missing = missing
+        self.pools = pools
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case workspaceId = "workspace_id"
+        case allocations
+        case missing
+        case pools
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.workspaceId = try container.decodeIfPresent(String.self, forKey: .workspaceId)
+        self.allocations = try container.decode([RangeAllocation].self, forKey: .allocations)
+        self.missing = try container.decode([RangeDecl].self, forKey: .missing)
+        self.pools = try container.decode([RangePool].self, forKey: .pools)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.workspaceId, forKey: .workspaceId)
+        try container.encode(self.allocations, forKey: .allocations)
+        try container.encode(self.missing, forKey: .missing)
+        try container.encode(self.pools, forKey: .pools)
+    }
+}
+
 public enum ReadingBool: Codable, Sendable, Equatable {
     case emulated
     case unknown
@@ -5104,8 +5908,8 @@ public enum Request: Codable, Sendable, Equatable {
     case accountRemove(AccountRemove)
     case accountCheck(project: ProjectRef, name: String)
     case accountMaterialize(AccountMaterialize)
-    case devicesList(all: Bool)
-    case devicesShow(device: String, freshSessions: Bool)
+    case devicesList(all: Bool, workspaceId: String?)
+    case devicesShow(device: String, freshSessions: Bool, workspaceId: String?)
     case devicesResolve(device: String)
     case devicesAdd(device: String, alias: String?, person: Bool)
     case devicesRename(device: String, alias: String, person: Bool)
@@ -5137,6 +5941,17 @@ public enum Request: Codable, Sendable, Equatable {
     case secretsImportPreview(ImportPreviewRequest)
     case secretsImportArchive(ImportArchiveRequest)
     case serviceUpdateCheck(UpdateCheckRequest)
+    case workspaceLookup(WorkspaceLookupQuery)
+    case workspaceForget(WorkspaceForget)
+    case workspacePrune(WorkspacePrune)
+    case rangesShow(RangesShow)
+    case rangesEnsure(RangesEnsure)
+    case rangesList
+    case rangesReassign(RangesReassign)
+    case rangesPoolDefine(RangePoolDefine)
+    case rangesPoolSet(RangePoolSet)
+    case rangesImport(RangesImport)
+    case rangesImportUndo(RangesImportUndo)
 
     private enum TagKeys: String, CodingKey {
         case tag = "method"
@@ -5273,10 +6088,10 @@ public enum Request: Codable, Sendable, Equatable {
             self = .accountMaterialize(try container.decode(AccountMaterialize.self, forKey: .content))
         case "devices.list":
             let payload = try container.decode(_RequestDevicesList.self, forKey: .content)
-            self = .devicesList(all: payload.all)
+            self = .devicesList(all: payload.all, workspaceId: payload.workspaceId)
         case "devices.show":
             let payload = try container.decode(_RequestDevicesShow.self, forKey: .content)
-            self = .devicesShow(device: payload.device, freshSessions: payload.freshSessions)
+            self = .devicesShow(device: payload.device, freshSessions: payload.freshSessions, workspaceId: payload.workspaceId)
         case "devices.resolve":
             let payload = try container.decode(_RequestDevicesResolve.self, forKey: .content)
             self = .devicesResolve(device: payload.device)
@@ -5354,6 +6169,28 @@ public enum Request: Codable, Sendable, Equatable {
             self = .secretsImportArchive(try container.decode(ImportArchiveRequest.self, forKey: .content))
         case "service.update_check":
             self = .serviceUpdateCheck(try container.decode(UpdateCheckRequest.self, forKey: .content))
+        case "workspace.lookup":
+            self = .workspaceLookup(try container.decode(WorkspaceLookupQuery.self, forKey: .content))
+        case "workspace.forget":
+            self = .workspaceForget(try container.decode(WorkspaceForget.self, forKey: .content))
+        case "workspace.prune":
+            self = .workspacePrune(try container.decode(WorkspacePrune.self, forKey: .content))
+        case "ranges.show":
+            self = .rangesShow(try container.decode(RangesShow.self, forKey: .content))
+        case "ranges.ensure":
+            self = .rangesEnsure(try container.decode(RangesEnsure.self, forKey: .content))
+        case "ranges.list":
+            self = .rangesList
+        case "ranges.reassign":
+            self = .rangesReassign(try container.decode(RangesReassign.self, forKey: .content))
+        case "ranges.pool_define":
+            self = .rangesPoolDefine(try container.decode(RangePoolDefine.self, forKey: .content))
+        case "ranges.pool_set":
+            self = .rangesPoolSet(try container.decode(RangePoolSet.self, forKey: .content))
+        case "ranges.import":
+            self = .rangesImport(try container.decode(RangesImport.self, forKey: .content))
+        case "ranges.import_undo":
+            self = .rangesImportUndo(try container.decode(RangesImportUndo.self, forKey: .content))
         default:
             throw ContractCoding.unknownTag(forKey: .tag, in: container, type: "Request")
         }
@@ -5512,12 +6349,12 @@ public enum Request: Codable, Sendable, Equatable {
         case .accountMaterialize(let value):
             try container.encode("account.materialize", forKey: .tag)
             try container.encode(value, forKey: .content)
-        case .devicesList(let all):
+        case .devicesList(let all, let workspaceId):
             try container.encode("devices.list", forKey: .tag)
-            try container.encode(_RequestDevicesList(all: all), forKey: .content)
-        case .devicesShow(let device, let freshSessions):
+            try container.encode(_RequestDevicesList(all: all, workspaceId: workspaceId), forKey: .content)
+        case .devicesShow(let device, let freshSessions, let workspaceId):
             try container.encode("devices.show", forKey: .tag)
-            try container.encode(_RequestDevicesShow(device: device, freshSessions: freshSessions), forKey: .content)
+            try container.encode(_RequestDevicesShow(device: device, freshSessions: freshSessions, workspaceId: workspaceId), forKey: .content)
         case .devicesResolve(let device):
             try container.encode("devices.resolve", forKey: .tag)
             try container.encode(_RequestDevicesResolve(device: device), forKey: .content)
@@ -5606,6 +6443,38 @@ public enum Request: Codable, Sendable, Equatable {
             try container.encode(value, forKey: .content)
         case .serviceUpdateCheck(let value):
             try container.encode("service.update_check", forKey: .tag)
+            try container.encode(value, forKey: .content)
+        case .workspaceLookup(let value):
+            try container.encode("workspace.lookup", forKey: .tag)
+            try container.encode(value, forKey: .content)
+        case .workspaceForget(let value):
+            try container.encode("workspace.forget", forKey: .tag)
+            try container.encode(value, forKey: .content)
+        case .workspacePrune(let value):
+            try container.encode("workspace.prune", forKey: .tag)
+            try container.encode(value, forKey: .content)
+        case .rangesShow(let value):
+            try container.encode("ranges.show", forKey: .tag)
+            try container.encode(value, forKey: .content)
+        case .rangesEnsure(let value):
+            try container.encode("ranges.ensure", forKey: .tag)
+            try container.encode(value, forKey: .content)
+        case .rangesList:
+            try container.encode("ranges.list", forKey: .tag)
+        case .rangesReassign(let value):
+            try container.encode("ranges.reassign", forKey: .tag)
+            try container.encode(value, forKey: .content)
+        case .rangesPoolDefine(let value):
+            try container.encode("ranges.pool_define", forKey: .tag)
+            try container.encode(value, forKey: .content)
+        case .rangesPoolSet(let value):
+            try container.encode("ranges.pool_set", forKey: .tag)
+            try container.encode(value, forKey: .content)
+        case .rangesImport(let value):
+            try container.encode("ranges.import", forKey: .tag)
+            try container.encode(value, forKey: .content)
+        case .rangesImportUndo(let value):
+            try container.encode("ranges.import_undo", forKey: .tag)
             try container.encode(value, forKey: .content)
         }
     }
@@ -6655,6 +7524,89 @@ public struct SkippedItem: Codable, Sendable, Equatable {
     }
 }
 
+public struct StandingClaim: Codable, Sendable, Equatable {
+    public var claimId: String
+    public var kind: ClaimKind
+    public var workspaceId: String
+    public var workspacePath: String
+    public var holderPid: UInt32?
+    public var sinceMs: Int64
+
+    public init(claimId: String, kind: ClaimKind, workspaceId: String, workspacePath: String, holderPid: UInt32? = nil, sinceMs: Int64) {
+        self.claimId = claimId
+        self.kind = kind
+        self.workspaceId = workspaceId
+        self.workspacePath = workspacePath
+        self.holderPid = holderPid
+        self.sinceMs = sinceMs
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case claimId = "claim_id"
+        case kind
+        case workspaceId = "workspace_id"
+        case workspacePath = "workspace_path"
+        case holderPid = "holder_pid"
+        case sinceMs = "since_ms"
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.claimId = try container.decode(String.self, forKey: .claimId)
+        self.kind = try container.decode(ClaimKind.self, forKey: .kind)
+        self.workspaceId = try container.decode(String.self, forKey: .workspaceId)
+        self.workspacePath = try container.decode(String.self, forKey: .workspacePath)
+        self.holderPid = try container.decodeIfPresent(UInt32.self, forKey: .holderPid)
+        self.sinceMs = try container.decode(Int64.self, forKey: .sinceMs)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.claimId, forKey: .claimId)
+        try container.encode(self.kind, forKey: .kind)
+        try container.encode(self.workspaceId, forKey: .workspaceId)
+        try container.encode(self.workspacePath, forKey: .workspacePath)
+        try container.encode(self.holderPid, forKey: .holderPid)
+        try container.encode(self.sinceMs, forKey: .sinceMs)
+    }
+}
+
+public enum StandingState: String, Codable, Sendable, CaseIterable {
+    case free
+    case mine
+    case foreign
+    case checking
+    case unknown
+    case takingOver = "taking_over"
+}
+
+public struct StandingWorkspace: Codable, Sendable, Equatable {
+    public var workspaceId: String
+    public var workspacePath: String
+
+    public init(workspaceId: String, workspacePath: String) {
+        self.workspaceId = workspaceId
+        self.workspacePath = workspacePath
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case workspaceId = "workspace_id"
+        case workspacePath = "workspace_path"
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.workspaceId = try container.decode(String.self, forKey: .workspaceId)
+        self.workspacePath = try container.decode(String.self, forKey: .workspacePath)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.workspaceId, forKey: .workspaceId)
+        try container.encode(self.workspacePath, forKey: .workspacePath)
+    }
+}
+
 public enum StopEvidence: Codable, Sendable, Equatable {
     case gone(target: UInt)
     case jobGone(target: UInt, session: UInt32)
@@ -6901,8 +7853,9 @@ public struct ToolStatus: Codable, Sendable, Equatable {
     public var sessionsLastGoodMs: Int64?
     public var sessionsReason: String?
     public var problems: [String]
+    public var virtualOnly: Bool
 
-    public init(adb: String? = nil, adbState: AdbState, emulator: String? = nil, xcrun: Bool, ideviceinfo: String? = nil, agentDevice: String? = nil, node: String? = nil, agentDeviceInUse: Bool, sessionsKnown: Bool, sessionsLastGoodMs: Int64? = nil, sessionsReason: String? = nil, problems: [String]) {
+    public init(adb: String? = nil, adbState: AdbState, emulator: String? = nil, xcrun: Bool, ideviceinfo: String? = nil, agentDevice: String? = nil, node: String? = nil, agentDeviceInUse: Bool, sessionsKnown: Bool, sessionsLastGoodMs: Int64? = nil, sessionsReason: String? = nil, problems: [String], virtualOnly: Bool) {
         self.adb = adb
         self.adbState = adbState
         self.emulator = emulator
@@ -6915,6 +7868,7 @@ public struct ToolStatus: Codable, Sendable, Equatable {
         self.sessionsLastGoodMs = sessionsLastGoodMs
         self.sessionsReason = sessionsReason
         self.problems = problems
+        self.virtualOnly = virtualOnly
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -6930,6 +7884,7 @@ public struct ToolStatus: Codable, Sendable, Equatable {
         case sessionsLastGoodMs = "sessions_last_good_ms"
         case sessionsReason = "sessions_reason"
         case problems
+        case virtualOnly = "virtual_only"
     }
 
     public init(from decoder: any Decoder) throws {
@@ -6946,6 +7901,7 @@ public struct ToolStatus: Codable, Sendable, Equatable {
         self.sessionsLastGoodMs = try container.decodeIfPresent(Int64.self, forKey: .sessionsLastGoodMs)
         self.sessionsReason = try container.decodeIfPresent(String.self, forKey: .sessionsReason)
         self.problems = try container.decode([String].self, forKey: .problems)
+        self.virtualOnly = try container.decode(Bool.self, forKey: .virtualOnly)
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -6962,6 +7918,7 @@ public struct ToolStatus: Codable, Sendable, Equatable {
         try container.encode(self.sessionsLastGoodMs, forKey: .sessionsLastGoodMs)
         try container.encode(self.sessionsReason, forKey: .sessionsReason)
         try container.encode(self.problems, forKey: .problems)
+        try container.encode(self.virtualOnly, forKey: .virtualOnly)
     }
 }
 
@@ -7255,6 +8212,80 @@ public enum Who: String, Codable, Sendable, CaseIterable {
     case person
 }
 
+public struct WorkspaceForget: Codable, Sendable, Equatable {
+    public var target: String
+    public var expectId: String
+    public var dropReservations: Bool
+    public var person: Bool
+
+    public init(target: String, expectId: String, dropReservations: Bool, person: Bool) {
+        self.target = target
+        self.expectId = expectId
+        self.dropReservations = dropReservations
+        self.person = person
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case target
+        case expectId = "expect_id"
+        case dropReservations = "drop_reservations"
+        case person
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.target = try container.decode(String.self, forKey: .target)
+        self.expectId = try container.decode(String.self, forKey: .expectId)
+        self.dropReservations = try container.decode(Bool.self, forKey: .dropReservations)
+        self.person = try container.decode(Bool.self, forKey: .person)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.target, forKey: .target)
+        try container.encode(self.expectId, forKey: .expectId)
+        try container.encode(self.dropReservations, forKey: .dropReservations)
+        try container.encode(self.person, forKey: .person)
+    }
+}
+
+public struct WorkspaceForgotten: Codable, Sendable, Equatable {
+    public var workspaceId: String
+    public var path: String
+    public var droppedReservations: [ResourceId]
+    public var released: [RangeAllocation]
+
+    public init(workspaceId: String, path: String, droppedReservations: [ResourceId], released: [RangeAllocation]) {
+        self.workspaceId = workspaceId
+        self.path = path
+        self.droppedReservations = droppedReservations
+        self.released = released
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case workspaceId = "workspace_id"
+        case path
+        case droppedReservations = "dropped_reservations"
+        case released
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.workspaceId = try container.decode(String.self, forKey: .workspaceId)
+        self.path = try container.decode(String.self, forKey: .path)
+        self.droppedReservations = try container.decode([ResourceId].self, forKey: .droppedReservations)
+        self.released = try container.decode([RangeAllocation].self, forKey: .released)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.workspaceId, forKey: .workspaceId)
+        try container.encode(self.path, forKey: .path)
+        try container.encode(self.droppedReservations, forKey: .droppedReservations)
+        try container.encode(self.released, forKey: .released)
+    }
+}
+
 public struct WorkspaceInfo: Codable, Sendable, Equatable {
     public var id: String
     public var projectId: String
@@ -7307,11 +8338,208 @@ public struct WorkspaceInfo: Codable, Sendable, Equatable {
     }
 }
 
+public struct WorkspaceListItem: Codable, Sendable, Equatable {
+    public var id: String
+    public var projectId: String
+    public var path: String
+    public var outcome: WorkspaceOutcome
+    public var projectRepointed: Bool
+    public var note: String?
+    public var lastSeenMs: Int64
+    public var allocations: [RangeAllocation]
+
+    public init(id: String, projectId: String, path: String, outcome: WorkspaceOutcome, projectRepointed: Bool, note: String? = nil, lastSeenMs: Int64, allocations: [RangeAllocation]) {
+        self.id = id
+        self.projectId = projectId
+        self.path = path
+        self.outcome = outcome
+        self.projectRepointed = projectRepointed
+        self.note = note
+        self.lastSeenMs = lastSeenMs
+        self.allocations = allocations
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case projectId = "project_id"
+        case path
+        case outcome
+        case projectRepointed = "project_repointed"
+        case note
+        case lastSeenMs = "last_seen_ms"
+        case allocations
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try container.decode(String.self, forKey: .id)
+        self.projectId = try container.decode(String.self, forKey: .projectId)
+        self.path = try container.decode(String.self, forKey: .path)
+        self.outcome = try container.decode(WorkspaceOutcome.self, forKey: .outcome)
+        self.projectRepointed = try container.decode(Bool.self, forKey: .projectRepointed)
+        self.note = try container.decodeIfPresent(String.self, forKey: .note)
+        self.lastSeenMs = try container.decode(Int64.self, forKey: .lastSeenMs)
+        self.allocations = try container.decode([RangeAllocation].self, forKey: .allocations)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.id, forKey: .id)
+        try container.encode(self.projectId, forKey: .projectId)
+        try container.encode(self.path, forKey: .path)
+        try container.encode(self.outcome, forKey: .outcome)
+        try container.encode(self.projectRepointed, forKey: .projectRepointed)
+        try container.encode(self.note, forKey: .note)
+        try container.encode(self.lastSeenMs, forKey: .lastSeenMs)
+        try container.encode(self.allocations, forKey: .allocations)
+    }
+}
+
+public struct WorkspaceLookup: Codable, Sendable, Equatable {
+    public var workspace: WorkspaceInfo?
+
+    public init(workspace: WorkspaceInfo? = nil) {
+        self.workspace = workspace
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case workspace
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.workspace = try container.decodeIfPresent(WorkspaceInfo.self, forKey: .workspace)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.workspace, forKey: .workspace)
+    }
+}
+
+public struct WorkspaceLookupQuery: Codable, Sendable, Equatable {
+    public var project: ProjectRef
+    public var root: String
+
+    public init(project: ProjectRef, root: String) {
+        self.project = project
+        self.root = root
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case project
+        case root
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.project = try container.decode(ProjectRef.self, forKey: .project)
+        self.root = try container.decode(String.self, forKey: .root)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.project, forKey: .project)
+        try container.encode(self.root, forKey: .root)
+    }
+}
+
 public enum WorkspaceOutcome: String, Codable, Sendable, CaseIterable {
     case registered
     case known
     case moved
     case reidentified
+}
+
+public struct WorkspacePrune: Codable, Sendable, Equatable {
+    public var project: ProjectRef
+    public var dryRun: Bool
+
+    public init(project: ProjectRef, dryRun: Bool) {
+        self.project = project
+        self.dryRun = dryRun
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case project
+        case dryRun = "dry_run"
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.project = try container.decode(ProjectRef.self, forKey: .project)
+        self.dryRun = try container.decode(Bool.self, forKey: .dryRun)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.project, forKey: .project)
+        try container.encode(self.dryRun, forKey: .dryRun)
+    }
+}
+
+public struct WorkspacePruneOutcome: Codable, Sendable, Equatable {
+    public var dryRun: Bool
+    public var forgotten: [WorkspaceForgotten]
+    public var refused: [WorkspacePruneRefusal]
+
+    public init(dryRun: Bool, forgotten: [WorkspaceForgotten], refused: [WorkspacePruneRefusal]) {
+        self.dryRun = dryRun
+        self.forgotten = forgotten
+        self.refused = refused
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case dryRun = "dry_run"
+        case forgotten
+        case refused
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.dryRun = try container.decode(Bool.self, forKey: .dryRun)
+        self.forgotten = try container.decode([WorkspaceForgotten].self, forKey: .forgotten)
+        self.refused = try container.decode([WorkspacePruneRefusal].self, forKey: .refused)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.dryRun, forKey: .dryRun)
+        try container.encode(self.forgotten, forKey: .forgotten)
+        try container.encode(self.refused, forKey: .refused)
+    }
+}
+
+public struct WorkspacePruneRefusal: Codable, Sendable, Equatable {
+    public var workspaceId: String
+    public var path: String
+    public var reason: String
+
+    public init(workspaceId: String, path: String, reason: String) {
+        self.workspaceId = workspaceId
+        self.path = path
+        self.reason = reason
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case workspaceId = "workspace_id"
+        case path
+        case reason
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.workspaceId = try container.decode(String.self, forKey: .workspaceId)
+        self.path = try container.decode(String.self, forKey: .path)
+        self.reason = try container.decode(String.self, forKey: .reason)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.workspaceId, forKey: .workspaceId)
+        try container.encode(self.path, forKey: .path)
+        try container.encode(self.reason, forKey: .reason)
+    }
 }
 
 public struct WorkspaceRef: Codable, Sendable, Equatable {
@@ -7370,6 +8598,43 @@ public struct WorkspaceResolve: Codable, Sendable, Equatable {
         try container.encode(self.project, forKey: .project)
         try container.encode(self.root, forKey: .root)
         try container.encode(self.declared, forKey: .declared)
+    }
+}
+
+public struct WorkspaceStanding: Codable, Sendable, Equatable {
+    public var state: StandingState
+    public var claims: [StandingClaim]
+    public var reservedBy: StandingWorkspace?
+    public var waiting: UInt32
+
+    public init(state: StandingState, claims: [StandingClaim], reservedBy: StandingWorkspace? = nil, waiting: UInt32) {
+        self.state = state
+        self.claims = claims
+        self.reservedBy = reservedBy
+        self.waiting = waiting
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case state
+        case claims
+        case reservedBy = "reserved_by"
+        case waiting
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.state = try container.decode(StandingState.self, forKey: .state)
+        self.claims = try container.decode([StandingClaim].self, forKey: .claims)
+        self.reservedBy = try container.decodeIfPresent(StandingWorkspace.self, forKey: .reservedBy)
+        self.waiting = try container.decode(UInt32.self, forKey: .waiting)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.state, forKey: .state)
+        try container.encode(self.claims, forKey: .claims)
+        try container.encode(self.reservedBy, forKey: .reservedBy)
+        try container.encode(self.waiting, forKey: .waiting)
     }
 }
 
@@ -8515,50 +9780,60 @@ fileprivate struct _RequestAccountCheck: Codable, Sendable, Equatable {
 
 fileprivate struct _RequestDevicesList: Codable, Sendable, Equatable {
     fileprivate var all: Bool
+    fileprivate var workspaceId: String?
 
-    fileprivate init(all: Bool) {
+    fileprivate init(all: Bool, workspaceId: String? = nil) {
         self.all = all
+        self.workspaceId = workspaceId
     }
 
     private enum CodingKeys: String, CodingKey {
         case all
+        case workspaceId = "workspace_id"
     }
 
     fileprivate init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         self.all = try container.decode(Bool.self, forKey: .all)
+        self.workspaceId = try container.decodeIfPresent(String.self, forKey: .workspaceId)
     }
 
     fileprivate func encode(to encoder: any Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(self.all, forKey: .all)
+        try container.encode(self.workspaceId, forKey: .workspaceId)
     }
 }
 
 fileprivate struct _RequestDevicesShow: Codable, Sendable, Equatable {
     fileprivate var device: String
     fileprivate var freshSessions: Bool
+    fileprivate var workspaceId: String?
 
-    fileprivate init(device: String, freshSessions: Bool) {
+    fileprivate init(device: String, freshSessions: Bool, workspaceId: String? = nil) {
         self.device = device
         self.freshSessions = freshSessions
+        self.workspaceId = workspaceId
     }
 
     private enum CodingKeys: String, CodingKey {
         case device
         case freshSessions = "fresh_sessions"
+        case workspaceId = "workspace_id"
     }
 
     fileprivate init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         self.device = try container.decode(String.self, forKey: .device)
         self.freshSessions = try container.decode(Bool.self, forKey: .freshSessions)
+        self.workspaceId = try container.decodeIfPresent(String.self, forKey: .workspaceId)
     }
 
     fileprivate func encode(to encoder: any Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(self.device, forKey: .device)
         try container.encode(self.freshSessions, forKey: .freshSessions)
+        try container.encode(self.workspaceId, forKey: .workspaceId)
     }
 }
 

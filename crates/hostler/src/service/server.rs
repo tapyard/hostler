@@ -145,6 +145,9 @@ struct Shared {
     /// P7: machines; its own mutex, never held across ssh.
     machines: Arc<crate::machines::service::MachinesService>,
     updates: Arc<UpdateChecker>,
+    /// P8a: the ranges engine (its own store connection). Called only on the blocking pool
+    /// (`ranges_call`), never under the claims or heavy lock.
+    ranges: Arc<std::sync::Mutex<crate::ranges::RangesEngine>>,
     /// Every secrets job and its reply; a stop drains them before the vault is locked.
     jobs: TaskTracker,
     events: EventBus,
@@ -209,6 +212,7 @@ pub async fn serve(
     devices: Arc<DevicesService>,
     machines: Arc<crate::machines::service::MachinesService>,
     updates: Arc<UpdateChecker>,
+    ranges: crate::ranges::RangesEngine,
     events: EventBus,
     shutdown: watch::Sender<bool>,
 ) -> anyhow::Result<()> {
@@ -223,6 +227,7 @@ pub async fn serve(
         devices: devices.clone(),
         machines: machines.clone(),
         updates,
+        ranges: Arc::new(std::sync::Mutex::new(ranges)),
         jobs: TaskTracker::new(),
         events,
         contract_version: lifecycle::service_contract_version(),
@@ -826,15 +831,29 @@ enum SecretsOut {
     Sensitive(Zeroizing<String>),
 }
 
+/// The reply limit: `MAX_FRAME_BYTES`; debug builds: `HOSTLER_TEST_MAX_REPLY_BYTES` lowers it,
+/// so a test can make one answer (a whole `workspace.list`) too large without megabytes of rows.
+fn reply_limit() -> usize {
+    #[cfg(debug_assertions)]
+    if let Some(n) = std::env::var("HOSTLER_TEST_MAX_REPLY_BYTES")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+    {
+        return n.min(MAX_FRAME_BYTES);
+    }
+    MAX_FRAME_BYTES
+}
+
 /// A reply line; one that would exceed the frame limit becomes an `Internal` error for its id.
 fn encode_reply(frame: &ServerFrame) -> String {
     let encoded = serde_json::to_string(frame).map_err(|e| e.to_string());
+    let limit = reply_limit();
     match encoded {
-        Ok(line) if line.len() <= MAX_FRAME_BYTES => line,
+        Ok(line) if line.len() <= limit => line,
         other => {
             let reason = match other {
                 Ok(line) => format!(
-                    "the answer is {} bytes, over the {MAX_FRAME_BYTES}-byte frame limit",
+                    "the answer is {} bytes, over the {limit}-byte frame limit",
                     line.len()
                 ),
                 Err(e) => format!("cannot encode the answer: {e}"),
@@ -1266,6 +1285,9 @@ async fn handle_request(
         Request::MachinesThresholds(req) => response(id, shared.machines.set_thresholds(&req)),
         versioned if handles_claims(&versioned) => claims_reply(id, versioned, shared).await,
         versioned if handles_devices(&versioned) => devices_reply(id, versioned, shared).await,
+        versioned if handles_ranges_and_workspaces(&versioned) => {
+            ranges_and_workspaces_reply(id, versioned, shared).await
+        }
         Request::HeavyAcquire(req) => heavy_acquire(id, req, shared).await,
         Request::HeavyStarted(s) => {
             // L27: the claims engine first (then released), the heavy engine after; the commit
@@ -1426,6 +1448,448 @@ fn handles_devices(request: &Request) -> bool {
     )
 }
 
+/// P8a's methods (contract 9): `workspace.lookup|forget|prune` and `ranges.*`.
+fn handles_ranges_and_workspaces(request: &Request) -> bool {
+    matches!(
+        request,
+        Request::WorkspaceLookup(_)
+            | Request::WorkspaceForget(_)
+            | Request::WorkspacePrune(_)
+            | Request::RangesShow(_)
+            | Request::RangesEnsure(_)
+            | Request::RangesList
+            | Request::RangesReassign(_)
+            | Request::RangesPoolDefine(_)
+            | Request::RangesPoolSet(_)
+            | Request::RangesImport(_)
+            | Request::RangesImportUndo(_)
+    )
+}
+
+/// `workspace.lookup|forget|prune` and `ranges.*` (P8a). The workspace methods are H2's engine
+/// calls on the claims engine (each takes the claims lock only for its store steps); the ranges
+/// methods are H1b's engine calls on the blocking pool. The person-only ranges methods check
+/// `person` first; `workspace.forget` leaves its person decision to the engine, which probes the
+/// stored path itself (only a path known to be gone needs no person).
+async fn ranges_and_workspaces_reply(id: u64, request: Request, shared: &Shared) -> ServerFrame {
+    match request {
+        Request::WorkspaceLookup(q) => response(
+            id,
+            crate::claims::engine::lookup_workspace(&shared.claims, q).await,
+        ),
+        Request::WorkspaceForget(f) => response(
+            id,
+            crate::claims::engine::forget_workspace(&shared.claims, f).await,
+        ),
+        Request::WorkspacePrune(p) => response(
+            id,
+            crate::claims::engine::prune_workspaces(&shared.claims, p).await,
+        ),
+        Request::RangesShow(r) => response(id, ranges_show(shared, r).await),
+        Request::RangesEnsure(r) => response(id, ranges_ensure(shared, r).await),
+        Request::RangesList => response(id, ranges_call(shared, |engine| engine.list()).await),
+        Request::RangesReassign(r) => response(id, ranges_reassign(shared, r).await),
+        Request::RangesPoolDefine(d) => response(id, ranges_pool_define(shared, d).await),
+        Request::RangesPoolSet(s) => response(id, ranges_pool_set(shared, s).await),
+        Request::RangesImport(i) => response(id, ranges_import(shared, i).await),
+        Request::RangesImportUndo(u) => response(id, ranges_import_undo(shared, u).await),
+        _ => unreachable!("handle_request routes only ranges and workspace requests here"),
+    }
+}
+
+/// The service's half of the person flag (P2-8): `person: false` is refused with
+/// `PermissionDenied` and the standard text naming `command` (after `hostler`).
+fn require_person(person: bool, command: &str) -> Result<(), HostlerError> {
+    match person {
+        true => Ok(()),
+        false => Err(crate::contract::ranges::errors::person_required(command)),
+    }
+}
+
+/// One ranges engine call on the blocking pool (its store transactions and the ports pool's
+/// ephemeral probe, a process on macOS and Windows), under the engine's own mutex.
+async fn ranges_call<T: Send + 'static>(
+    shared: &Shared,
+    work: impl FnOnce(&crate::ranges::RangesEngine) -> Result<T, HostlerError> + Send + 'static,
+) -> Result<T, HostlerError> {
+    let ranges = shared.ranges.clone();
+    shared
+        .jobs
+        .spawn_blocking(move || {
+            let engine = ranges
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            work(&engine)
+        })
+        .await
+        .map_err(|_| internal_error("the ranges call failed"))?
+}
+
+/// `ranges.show`: a read; `workspace_id` is the CLI's `workspace.lookup` answer (`None` for an
+/// unregistered or copied checkout: no allocation, the declared ranges all missing).
+async fn ranges_show(
+    shared: &Shared,
+    show: crate::contract::ranges::RangesShow,
+) -> Result<crate::contract::ranges::RangesView, HostlerError> {
+    ranges_call(shared, move |engine| {
+        engine.show(show.workspace_id.as_deref(), &show.declared)
+    })
+    .await
+}
+
+/// `ranges.ensure`: the engine re-checks the workspace's id, path and that it is not forgotten
+/// inside its transaction.
+async fn ranges_ensure(
+    shared: &Shared,
+    ensure: crate::contract::ranges::RangesEnsure,
+) -> Result<crate::contract::ranges::RangesView, HostlerError> {
+    ranges_call(shared, move |engine| {
+        engine.ensure(&ensure.workspace_id, &ensure.path, &ensure.declared)
+    })
+    .await
+}
+
+/// `ranges.reassign`: an agent runs it only with the operator's explicit permission (the CLI
+/// says so); the service does not ask for a person.
+async fn ranges_reassign(
+    shared: &Shared,
+    reassign: crate::contract::ranges::RangesReassign,
+) -> Result<crate::contract::ranges::RangeReassignOutcome, HostlerError> {
+    ranges_call(shared, move |engine| {
+        engine.reassign(&reassign.workspace_id, &reassign.path, &reassign.range)
+    })
+    .await
+}
+
+/// `ranges.pool_define` (person-only).
+async fn ranges_pool_define(
+    shared: &Shared,
+    define: crate::contract::ranges::RangePoolDefine,
+) -> Result<crate::contract::ranges::RangePoolOutcome, HostlerError> {
+    require_person(
+        define.person,
+        &format!("ranges pool define {}", define.definition.name),
+    )?;
+    ranges_call(shared, move |engine| {
+        engine.pool_define(&define.definition, &define.evict)
+    })
+    .await
+}
+
+/// `ranges.pool_set` (person-only).
+async fn ranges_pool_set(
+    shared: &Shared,
+    set: crate::contract::ranges::RangePoolSet,
+) -> Result<crate::contract::ranges::RangePoolOutcome, HostlerError> {
+    require_person(
+        set.person,
+        &format!("ranges pool set {} {}-{}", set.name, set.from, set.to),
+    )?;
+    ranges_call(shared, move |engine| {
+        engine.pool_set(&set.name, &set.from, &set.to, &set.evict)
+    })
+    .await
+}
+
+/// The import's whole identification (H1c-8): every binding's checkout is identified within
+/// this, so a refusal returns before anything changes.
+fn import_identify_limit() -> Duration {
+    #[cfg(debug_assertions)]
+    if let Some(ms) = std::env::var("HOSTLER_TEST_IMPORT_IDENTIFY_MS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+    {
+        return Duration::from_millis(ms);
+    }
+    Duration::from_secs(30)
+}
+
+/// The import's absolute deadline from its start (H1c-2-5): the client waits `VAULT_MS` (60 s);
+/// this leaves room for the reply. Past it the transaction is rolled back.
+fn import_deadline() -> Duration {
+    #[cfg(debug_assertions)]
+    if let Some(ms) = std::env::var("HOSTLER_TEST_IMPORT_DEADLINE_MS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+    {
+        return Duration::from_millis(ms);
+    }
+    Duration::from_secs(50)
+}
+
+/// Concurrent checkout reads of one import (H1c-2-6); a read keeps its slot until its
+/// filesystem call returns.
+const IMPORT_IDENTIFY_WORKERS: usize = 8;
+
+/// The most burned values one import expands (H1c-2-5): every port once, well above rn-looky's
+/// need (about 900), checked before any checkout is read.
+const MAX_IMPORT_BURNED_VALUES: u64 = 65_536;
+
+/// The burn runs' total size, as the import would expand them; a run that does not parse counts
+/// nothing here (the engine refuses it).
+fn burn_problems(manifest: &crate::contract::ranges::RangeImportManifest) -> Vec<String> {
+    let total = manifest.burn.iter().fold(0u64, |total, run| {
+        match (run.from.parse::<u64>(), run.to.parse::<u64>()) {
+            (Ok(from), Ok(to)) if from <= to => total.saturating_add((to - from).saturating_add(1)),
+            _ => total,
+        }
+    });
+    if total > MAX_IMPORT_BURNED_VALUES {
+        vec![format!(
+            "the burned runs expand to {total} values; at most {MAX_IMPORT_BURNED_VALUES} in \
+             one import"
+        )]
+    } else {
+        Vec::new()
+    }
+}
+
+/// An import refused after its deadline: nothing was changed.
+fn import_too_late() -> HostlerError {
+    crate::ranges::import_refused(&[format!(
+        "the import did not finish within {} s, so nothing was changed; run it again",
+        import_deadline().as_secs_f32()
+    )])
+}
+
+/// `ranges.import` (person-only). In order (H1c-8, H1c-2-4..6):
+/// 1. the person check;
+/// 2. the manifest's limits (pools, bindings, ranges, allocations, burned values), before any
+///    filesystem work;
+/// 3. every distinct binding path identified once, with lookup's bounded identification
+///    (`identify_checkout`: the id and the git dir from the same read), at most
+///    `IMPORT_IDENTIFY_WORKERS` at a time, none started after `import_identify_limit`; each
+///    read is bounded by what is left of it. A path lookup answers `null` for is left out (the
+///    engine names it "not a registered workspace"). A path that cannot be identified refuses
+///    the import naming its reason, unless the same manifest's import already stands: then that
+///    import's record is the answer (`already_imported`), as the engine would give it;
+/// 4. the engine's one transaction, which re-checks every row by id, path and git dir, and
+///    which is rolled back when the absolute deadline (`import_deadline`) has passed when it
+///    gets the ranges engine or is about to commit.
+async fn ranges_import(
+    shared: &Shared,
+    import: crate::contract::ranges::RangesImport,
+) -> Result<crate::contract::ranges::RangeImportRecord, HostlerError> {
+    require_person(import.person, "ranges import <manifest.json>")?;
+    let started = std::time::Instant::now();
+    let mut limits = crate::ranges::import_limit_problems(
+        &import.manifest,
+        crate::ranges::problems::DIAGNOSTIC_BUDGET,
+    );
+    limits.extend(burn_problems(&import.manifest));
+    if !limits.is_empty() {
+        return Err(crate::ranges::import_refused(&limits));
+    }
+    let limit = import_identify_limit();
+    let identify_by = tokio::time::Instant::now() + limit;
+    let workers = Arc::new(tokio::sync::Semaphore::new(IMPORT_IDENTIFY_WORKERS));
+    let paths: std::collections::BTreeSet<String> = import
+        .manifest
+        .bindings
+        .iter()
+        .map(|b| b.path.clone())
+        .collect();
+    let found = futures_util::future::join_all(paths.into_iter().map(|path| {
+        let workers = workers.clone();
+        async move {
+            let slot = match tokio::time::timeout_at(identify_by, workers.acquire_owned()).await {
+                Ok(Ok(slot)) => slot,
+                _ => return (path, None),
+            };
+            let left = identify_by.saturating_duration_since(tokio::time::Instant::now());
+            if left.is_zero() {
+                return (path, None);
+            }
+            let identified = crate::claims::engine::identify_checkout(
+                &shared.claims,
+                path.clone(),
+                left,
+                Some(slot),
+            )
+            .await;
+            // A read that ran out of the deadline's time is said as such, not by the checkout
+            // bound its own error names.
+            match identified {
+                Err(_) if tokio::time::Instant::now() >= identify_by => (path, None),
+                identified => (path, Some(identified)),
+            }
+        }
+    }))
+    .await;
+    let mut identified = std::collections::BTreeMap::new();
+    let mut problems = Vec::new();
+    for (path, result) in found {
+        match result {
+            Some(Ok(Some((info, git_dir)))) => {
+                identified.insert(
+                    path,
+                    crate::ranges::IdentifiedWorkspace {
+                        id: info.id,
+                        git_dir,
+                    },
+                );
+            }
+            Some(Ok(None)) => {}
+            Some(Err(e)) => problems.push(format!(
+                "{}: could not be identified: {}",
+                crate::ranges::problems::short(&path),
+                crate::ranges::problems::short(&e.message)
+            )),
+            None => problems.push(format!(
+                "{}: could not be identified within the import's {} s (a network mount \
+                 that is gone?)",
+                crate::ranges::problems::short(&path),
+                limit.as_secs_f32()
+            )),
+        }
+    }
+    let deadline = started + import_deadline();
+    if !problems.is_empty() {
+        // H1c-2-4: an identical retry of an import that stands keeps its record.
+        let manifest = import.manifest.clone();
+        let standing = ranges_call(shared, move |engine| {
+            engine.store().standing_import_of(&manifest)
+        })
+        .await?;
+        return match standing {
+            Some(record) => Ok(record),
+            None => Err(crate::ranges::import_refused(&problems)),
+        };
+    }
+    ranges_call(shared, move |engine| {
+        // H1c-2-5: the ranges engine may have been busy; past the deadline nothing starts.
+        if std::time::Instant::now() > deadline {
+            return Err(import_too_late());
+        }
+        engine.import_until(&import.manifest, &identified, &|| {
+            #[cfg(debug_assertions)]
+            if let Some(ms) = std::env::var("HOSTLER_TEST_IMPORT_COMMIT_PAUSE_MS")
+                .ok()
+                .and_then(|v| v.parse::<u64>().ok())
+            {
+                std::thread::sleep(Duration::from_millis(ms));
+            }
+            match std::time::Instant::now() > deadline {
+                true => Err(import_too_late()),
+                false => Ok(()),
+            }
+        })
+    })
+    .await
+}
+
+/// `ranges.import_undo` (person-only).
+async fn ranges_import_undo(
+    shared: &Shared,
+    undo: crate::contract::ranges::RangesImportUndo,
+) -> Result<crate::contract::ranges::RangeImportRecord, HostlerError> {
+    require_person(
+        undo.person,
+        &format!("ranges import --undo {}", undo.import_id),
+    )?;
+    ranges_call(shared, move |engine| engine.import_undo(&undo.import_id)).await
+}
+
+/// `devices.list|show` with a `workspace_id` (P8a; H1c-1, H1c-2-2): called **after** the slow
+/// work (adb rechecks, a fresh sessions read). Under one short hold of the claims lock, bounded,
+/// it reads the registry, validates the workspace against it (registered and not forgotten),
+/// reads the live claims, and runs `capture`, a read of the device service's in-memory cache (no
+/// tool call, no wait): the claims, the registry and the device facts the standing is computed
+/// from are taken together. An unknown id is `bad_request`: a standing is never computed for a
+/// workspace hostler does not know.
+async fn standing_context<T>(
+    shared: &Shared,
+    workspace_id: &str,
+    capture: impl FnOnce() -> T,
+) -> Result<(StandingContext, T), HostlerError> {
+    let claims = tokio::time::timeout(CLAIMS_LOCK_BOUND, claims_lock(shared))
+        .await
+        .map_err(|_| {
+            crate::contract::secrets::errors::bad_request(
+                "the claims engine did not answer; try again".into(),
+            )
+        })?;
+    let registry: Vec<(String, String)> = claims
+        .workspaces()?
+        .into_iter()
+        .map(|w| (w.id, w.path))
+        .collect();
+    if !registry.iter().any(|(id, _)| id == workspace_id) {
+        return Err(HostlerError {
+            code: ErrorCode::BadRequest,
+            message: format!(
+                "workspace {workspace_id} is not a registered workspace (unknown or forgotten)"
+            ),
+            details: json!({ "workspace_id": workspace_id }),
+            recovery: Some("hostler workspace --lookup".into()),
+        });
+    }
+    let claims_now = claims.snapshot()?;
+    let captured = capture();
+    drop(claims);
+    Ok((
+        StandingContext {
+            claims: claims_now,
+            registry,
+        },
+        captured,
+    ))
+}
+
+/// What a standing is computed from, captured together (`standing_context`).
+struct StandingContext {
+    claims: crate::contract::claims::ClaimsSnapshot,
+    /// `(id, path)` of every registered workspace, as the claims engine has them now.
+    registry: Vec<(String, String)>,
+}
+
+/// Fills `info.standing` for `workspace_id`. Each session on the device is first given its
+/// owner from the registry read with the claims (H1c-2-2), not from the device service's copy,
+/// which a sessions read may have mapped before a workspace was registered: the deepest
+/// registered workspace containing the session's path, or no owner when several are tied
+/// (so nobody gets `mine` from it).
+fn join_standing(
+    info: &mut crate::contract::devices::DeviceInfo,
+    context: &StandingContext,
+    workspace_id: &str,
+    sessions_unreadable: bool,
+) {
+    for session in &mut info.sessions {
+        let owners = crate::claims::workspace_match::candidate_owners(
+            &context.registry,
+            &session.workspace_path,
+            cfg!(windows),
+        );
+        session.workspace_id = match owners.as_slice() {
+            [one] => Some((*one).to_owned()),
+            _ => None,
+        };
+    }
+    let state = context
+        .claims
+        .resources
+        .iter()
+        .find(|s| s.resource.id == info.resource);
+    info.standing = Some(crate::service::standing::standing(
+        info,
+        state,
+        workspace_id,
+        sessions_unreadable,
+    ));
+}
+
+/// Debug builds: `HOSTLER_TEST_DEVICES_LIST_DELAY_MS` delays `devices.list`'s slow part (the adb
+/// recheck), so a test can change the claims meanwhile (H1c-1).
+fn test_list_delay() {
+    #[cfg(debug_assertions)]
+    if let Some(ms) = std::env::var("HOSTLER_TEST_DEVICES_LIST_DELAY_MS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+    {
+        std::thread::sleep(Duration::from_millis(ms));
+    }
+}
+
 /// How long `devices.show { fresh_sessions }` waits for a sessions read that started after the
 /// call (L49, P2-15), within the client's 10 s bound.
 const FRESH_SESSIONS_WAIT: Duration = Duration::from_secs(6);
@@ -1437,17 +1901,42 @@ async fn devices_reply(id: u64, request: Request, shared: &Shared) -> ServerFram
     match request {
         // It may ask a foreign adb server again (a socket read, P22-1): on the blocking pool,
         // never on a runtime worker (L76).
-        Request::DevicesList { all } => {
-            let devices = devices.clone();
-            let listed = shared.jobs.spawn_blocking(move || devices.list(all)).await;
+        // P8a: with a `workspace_id`, each device carries its standing for that workspace
+        // (validated first); without one, none (as every `devices.changed` broadcast).
+        Request::DevicesList { all, workspace_id } => {
+            let slow = devices.clone();
+            let listed = shared
+                .jobs
+                .spawn_blocking(move || {
+                    let snapshot = slow.list(all);
+                    test_list_delay();
+                    snapshot
+                })
+                .await
+                .map_err(|_| internal_error("the devices list failed"));
+            let Some(w) = workspace_id else {
+                return response(id, listed);
+            };
+            if let Err(e) = listed {
+                return response::<Value>(id, Err(e));
+            }
+            // H1c-1: the answer is the cache as it is with the claims, after the slow part.
+            let joined = standing_context(shared, &w, || devices.list_cached(all)).await;
             response(
                 id,
-                listed.map_err(|_| internal_error("the devices list failed")),
+                joined.map(|(context, mut snapshot)| {
+                    let unreadable = snapshot.tools.sessions_reason.is_some();
+                    for info in &mut snapshot.devices {
+                        join_standing(info, &context, &w, unreadable);
+                    }
+                    snapshot
+                }),
             )
         }
         Request::DevicesShow {
             device,
             fresh_sessions,
+            workspace_id,
         } => {
             let unknown = if fresh_sessions {
                 let asked = crate::heavy::engine::Clock::now_ms(&crate::heavy::engine::SystemClock);
@@ -1466,7 +1955,26 @@ async fn devices_reply(id: u64, request: Request, shared: &Shared) -> ServerFram
                 detail.sessions_unknown = unknown;
                 detail
             });
-            response(id, shown)
+            let (Some(w), Ok(mut detail)) = (workspace_id, shown.clone()) else {
+                return response(id, shown);
+            };
+            // H1c-1: after the fresh read, the device's facts (its sessions) and the claims are
+            // taken together.
+            let resource = detail.info.resource.clone();
+            let joined = standing_context(shared, &w, || devices.cached_info(&resource)).await;
+            response(
+                id,
+                joined.and_then(|(context, captured)| {
+                    // H1c-2-2: the device and its unreadability from one cache guard; a device
+                    // gone from the cache meanwhile is refused, never answered from before.
+                    let (info, unreadable) = captured.ok_or_else(|| {
+                        crate::contract::devices::errors::device_not_found(&device)
+                    })?;
+                    detail.info = info;
+                    join_standing(&mut detail.info, &context, &w, unreadable);
+                    Ok(detail)
+                }),
+            )
         }
         Request::DevicesResolve { device } => response(id, devices.resolve(&device)),
         Request::DevicesAdd {
@@ -1586,6 +2094,12 @@ async fn claims_reply(id: u64, request: Request, shared: &Shared) -> ServerFrame
     } else {
         Ok(())
     };
+    // P8 HR-8: virtual-only plans no takeover of a physical device (no stop target naming it).
+    if let Request::ClaimsSeizeBegin(s) = &request
+        && let Err(e) = shared.devices.takeover_allowed(&s.resource)
+    {
+        return response::<Value>(id, Err(e));
+    }
     let snapshot = match request {
         Request::ClaimsAcquire(_)
         | Request::ClaimsSeizeBegin(_)
@@ -1595,10 +2109,12 @@ async fn claims_reply(id: u64, request: Request, shared: &Shared) -> ServerFrame
         },
         _ => None,
     };
+    if matches!(request, Request::WorkspaceList) {
+        return response(id, workspace_list(shared).await);
+    }
     let mut claims = claims_lock(shared).await;
     let view = snapshot.map_or_else(no_heavy, |s| heavy_view(&s));
     match request {
-        Request::WorkspaceList => response(id, claims.workspaces()),
         Request::ClaimsAcquire(r) => response(id, claims.acquire(r, &view)),
         Request::ClaimsAttach { request_id } => response(id, claims.attach(&request_id)),
         Request::ClaimsStarted(s) => response(id, claims.started(s)),
@@ -1650,6 +2166,37 @@ async fn claims_reply(id: u64, request: Request, shared: &Shared) -> ServerFrame
     }
 }
 
+/// `workspace.list` (P8a H1a-2, H1c-6): every row with its own range allocations, both read in
+/// one read transaction on the ranges engine's connection, on the blocking pool: a move or a
+/// forget committed meanwhile is wholly in the answer or wholly not.
+async fn workspace_list(
+    shared: &Shared,
+) -> Result<Vec<crate::contract::claims::WorkspaceListItem>, HostlerError> {
+    use crate::contract::claims::{WorkspaceInfo, WorkspaceListItem, WorkspaceOutcome};
+    let listed = ranges_call(shared, |engine| {
+        engine
+            .store()
+            .workspace_list()
+            .map_err(|e| internal_error(&format!("the workspace list failed: {e:#}")))
+    })
+    .await?;
+    Ok(listed
+        .into_iter()
+        .map(|(w, allocations)| {
+            let info = WorkspaceInfo {
+                id: w.id,
+                project_id: w.project_id,
+                path: w.path,
+                outcome: WorkspaceOutcome::Known,
+                project_repointed: false,
+                note: None,
+                last_seen_ms: w.last_seen_ms,
+            };
+            WorkspaceListItem::new(info, allocations)
+        })
+        .collect())
+}
+
 /// Heavy and claims one after the other, never both; then the secrets status on the blocking
 /// pool, with no engine lock held.
 async fn overview(shared: &Shared) -> Result<Overview, HostlerError> {
@@ -1674,9 +2221,35 @@ async fn overview(shared: &Shared) -> Result<Overview, HostlerError> {
     Ok(Overview {
         service_version: lifecycle::SERVICE_VERSION.into(),
         heavy,
-        claims,
+        claims: pre_p8_projection(claims),
         secrets,
     })
+}
+
+/// The device attributes P8a added to the catalog (H1c): holds and `devices.*` carry them.
+const P8_DEVICE_ATTRIBUTES: [&str; 2] = ["hardware_id", "manufacturer"];
+
+/// `status.overview` keeps its pre-P8a bytes (H1c-2, Review Focus 4: `status --json`
+/// unchanged): a device resource's attributes lose the P8a keys, both in the catalog entry and
+/// in each claim on it.
+fn pre_p8_projection(
+    mut claims: crate::contract::claims::ClaimsSnapshot,
+) -> crate::contract::claims::ClaimsSnapshot {
+    use crate::contract::claims::{ResourceInfo, ResourceKind};
+    let strip = |r: &mut ResourceInfo| {
+        if r.kind == ResourceKind::Device {
+            for key in P8_DEVICE_ATTRIBUTES {
+                r.attributes.remove(key);
+            }
+        }
+    };
+    for state in &mut claims.resources {
+        strip(&mut state.resource);
+        for claim in &mut state.claims {
+            strip(&mut claim.resource);
+        }
+    }
+    claims
 }
 
 async fn status(shared: &Shared) -> Result<ServiceStatus, HostlerError> {
@@ -1731,6 +2304,23 @@ fn dispatch(id: u64, request: Request, engine: &mut HeavyEngine) -> ServerFrame 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// HR2-11: a whole-u64 burn run counts as over the cap instead of overflowing.
+    #[test]
+    fn a_whole_u64_burn_run_is_counted_without_overflow() {
+        let manifest = crate::contract::ranges::RangeImportManifest {
+            pools: vec![],
+            burn: vec![crate::contract::ranges::RangeBurnRun {
+                pool: "ports".into(),
+                from: "0".into(),
+                to: u64::MAX.to_string(),
+            }],
+            bindings: vec![],
+        };
+        let problems = burn_problems(&manifest);
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].contains(&u64::MAX.to_string()), "{problems:?}");
+    }
 
     /// O-1b: a request or tick at its threshold is logged with its lock waits; a faster one is
     /// not.
@@ -1912,7 +2502,7 @@ mod tests {
                 kdbx,
                 Store::open_in_memory().unwrap(),
                 table,
-                clock,
+                clock.clone(),
                 events.clone(),
                 KdfChoice::Fast,
             )),
@@ -1926,6 +2516,11 @@ mod tests {
                 Store::open_in_memory().unwrap(),
                 events.clone(),
             )),
+            ranges: Arc::new(std::sync::Mutex::new(crate::ranges::RangesEngine::new(
+                Store::open_in_memory().unwrap(),
+                clock.clone(),
+                Arc::new(crate::ranges::FixedEphemeral(Ok((49152, 65535)))),
+            ))),
             machines: crate::machines::service::MachinesService::new(
                 dir.join("machines.toml"),
                 events.clone(),
@@ -2060,6 +2655,114 @@ mod tests {
             error.recovery.as_deref(),
             Some("hostler devices forget-sessions pixel-9")
         );
+    }
+
+    /// P8a H1c: the new methods answer from H1b's ranges engine and H2's workspace engine; the
+    /// person-only ranges methods refuse `person: false` before the engine runs; a standing is
+    /// only ever computed for a registered workspace.
+    #[tokio::test]
+    async fn p8_methods_answer_from_the_engines() {
+        let dir = tempfile::tempdir().unwrap();
+        let shared = shared(dir.path(), false);
+        let mut conn = greeted(&shared).await;
+        let set = |person: bool| {
+            format!(
+                r#"{{"id":3,"method":"ranges.pool_set","params":{{"name":"ports","from":"12100","to":"12999","evict":[],"person":{person}}}}}"#
+            )
+        };
+        let error = error_of(&set(false), &mut conn, &shared).await;
+        assert_eq!(error.code, ErrorCode::PermissionDenied);
+        assert_eq!(
+            error.recovery.as_deref(),
+            Some("hostler ranges pool set ports 12100-12999")
+        );
+        // Nothing was defined by the refused call.
+        let shown = result_of(
+            r#"{"id":4,"method":"ranges.show","params":{"workspace_id":null,"declared":[{"name":"metro","pool":"ports","slots":["looky","pulse"]}]}}"#,
+            &mut conn,
+            &shared,
+        )
+        .await;
+        assert_eq!(shown["pools"], json!([]));
+        assert_eq!(shown["allocations"], json!([]));
+        assert_eq!(shown["missing"][0]["name"], "metro");
+        let outcome = result_of(&set(true), &mut conn, &shared).await;
+        assert_eq!(outcome["pool"]["definition"]["name"], "ports");
+        assert_eq!(outcome["pool"]["definition"]["from"], "12100");
+        assert_eq!(outcome["pool"]["definition"]["to"], "12999");
+        assert_eq!(outcome["pool"]["defined_by"], "person");
+        assert_eq!(outcome["warnings"], json!([]));
+        let list = result_of(
+            r#"{"id":5,"method":"ranges.list","params":null}"#,
+            &mut conn,
+            &shared,
+        )
+        .await;
+        assert_eq!(list, json!([]));
+        // An ensure for a workspace the store does not have is refused by the engine.
+        let error = error_of(
+            r#"{"id":6,"method":"ranges.ensure","params":{"workspace_id":"ws-x","path":"/work/x","declared":[{"name":"metro","pool":"ports","slots":["looky"]}]}}"#,
+            &mut conn,
+            &shared,
+        )
+        .await;
+        assert_eq!(error.code, ErrorCode::BadRequest, "{error:?}");
+        let error = error_of(
+            r#"{"id":7,"method":"ranges.import_undo","params":{"import_id":"imp-x","person":true}}"#,
+            &mut conn,
+            &shared,
+        )
+        .await;
+        assert_eq!(error.code, ErrorCode::BadRequest, "{error:?}");
+        // H2's forget: an unknown id and a relative path are refused before any person decision.
+        for target in ["ws-unknown", "relative/path"] {
+            let line = format!(
+                r#"{{"id":8,"method":"workspace.forget","params":{{"target":"{target}","expect_id":"ws-2","drop_reservations":false,"person":false}}}}"#
+            );
+            assert_eq!(
+                error_of(&line, &mut conn, &shared).await.code,
+                ErrorCode::BadRequest,
+                "{target}"
+            );
+        }
+        let rows = result_of(
+            r#"{"id":9,"method":"workspace.list","params":null}"#,
+            &mut conn,
+            &shared,
+        )
+        .await;
+        assert_eq!(rows, json!([]));
+        // A standing for an unknown workspace is refused; without one, no device carries it.
+        let error = error_of(
+            r#"{"id":10,"method":"devices.list","params":{"all":true,"workspace_id":"ws-unknown"}}"#,
+            &mut conn,
+            &shared,
+        )
+        .await;
+        assert_eq!(error.code, ErrorCode::BadRequest);
+        assert_eq!(error.details["workspace_id"], "ws-unknown");
+        let error = error_of(
+            r#"{"id":11,"method":"devices.show","params":{"device":"pixel-9","fresh_sessions":false,"workspace_id":"ws-unknown"}}"#,
+            &mut conn,
+            &shared,
+        )
+        .await;
+        // H1c-1: the device is read first (the slow part), the workspace checked after; this
+        // service has no device at all.
+        assert_eq!(error.code, ErrorCode::DeviceNotFound);
+        // None of the methods is a stub any more.
+        for request in crate::contract::wire::tests::p8_requests() {
+            let frame = serde_json::to_value(ClientFrame { id: 12, request }).unwrap();
+            if let Some(Reply::Frame(ServerFrame::Error { error, .. })) =
+                handle_line(&frame.to_string(), &mut conn, &shared).await
+            {
+                assert!(
+                    !error.message.contains("not yet built"),
+                    "{}: {error:?}",
+                    frame["method"]
+                );
+            }
+        }
     }
 
     /// T6-6: an accepted shutdown closes secrets admission before its reply is written; a

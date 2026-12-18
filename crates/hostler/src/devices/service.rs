@@ -5,7 +5,7 @@
 //! lane on the blocking pool. The catalog and the sessions source answer from the cache without
 //! I/O, so nothing device-related runs under the claims lock (T5-4).
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -77,6 +77,23 @@ pub const TEST_STALE_MS_ENV: &str = "HOSTLER_TEST_DEVICES_STALE_MS";
 /// Debug builds run the real device tools only with this set: the suite's services never touch
 /// a phone that happens to be attached.
 pub const TEST_REAL_TOOLS_ENV: &str = "HOSTLER_TEST_REAL_TOOLS";
+/// P8 H0a: `HOSTLER_VIRTUAL_ONLY=1` (release builds too) limits the service to virtual devices,
+/// read once when the service starts. Android: beyond `adb devices -l`, only transports of kind
+/// `Emulator` are read; iOS: `devicectl` and `ideviceinfo` never run (simctl only). Any other
+/// value, or none, leaves discovery as it is.
+pub const VIRTUAL_ONLY_ENV: &str = "HOSTLER_VIRTUAL_ONLY";
+
+/// P8 H0a: the problem while virtual-only finds no adb server.
+pub const NO_SERVER_PROBLEM: &str =
+    "virtual-only: no adb server is running; hostler will not start one";
+/// P8 H0a-2-1: why virtual-only refuses an AVD boot.
+pub const NO_SERVER_BOOT: &str =
+    "virtual-only: no adb server is running; start one before booting an AVD";
+
+/// Whether `HOSTLER_VIRTUAL_ONLY=1` is set in this process's environment.
+fn virtual_only_from_env() -> bool {
+    std::env::var_os(VIRTUAL_ONLY_ENV).is_some_and(|v| v == "1")
+}
 
 pub(super) fn test_ms(name: &str) -> Option<u64> {
     if !cfg!(debug_assertions) {
@@ -223,6 +240,13 @@ struct Observed {
     android_failing_since: Option<i64>,
     android_problem: Option<String>,
     adb_state: Option<AdbState>,
+    /// P8 H0a, virtual-only: transports listed as emulators whose identity answered as a
+    /// physical device (not QEMU). Never read again while listed; each is a problem.
+    not_virtual: BTreeSet<SeenKey>,
+    /// P8 H0a-3, virtual-only: emulator serials the last listing also showed as the host of
+    /// another serial (`emulator-5554` next to `emulator-5554:5555`), with that serial. Not read
+    /// for that listing; each is a problem.
+    twins: BTreeMap<String, String>,
     /// `sys.boot_completed` per emulator transport (`seen_key`), dropped once that transport is
     /// no longer listed: a reused `emulator-5554` is a new transport (P3bT5-2).
     booted: HashMap<SeenKey, bool>,
@@ -374,6 +398,9 @@ struct CacheState {
     unidentified: Vec<UnidentifiedTransport>,
     tools: Option<ToolStatus>,
     at_ms: i64,
+    /// P8 H0a/H1a: `HOSTLER_VIRTUAL_ONLY=1`, the service's flag, set once at construction;
+    /// `ToolStatus.virtual_only` reports it.
+    virtual_only: bool,
 }
 
 /// The poller's results, read by the catalog, the sessions source and every `devices.*` call.
@@ -635,22 +662,25 @@ fn rebuild(state: &mut CacheState) {
             let ready = !emulator || android.ready.contains(&m.resource);
             seen.insert(
                 m.resource.clone(),
-                blank(
-                    m.resource.clone(),
-                    hardware_id,
-                    Platform::Android,
-                    if emulator {
-                        DeviceKind::Emulator
-                    } else {
-                        DeviceKind::Physical
-                    },
-                    non_empty(&m.identity.model),
-                    None,
-                    non_empty(&m.identity.release),
-                    m.transports.clone(),
-                    true,
-                    ready,
-                ),
+                DeviceInfo {
+                    manufacturer: m.identity.manufacturer.as_deref().and_then(non_empty),
+                    ..blank(
+                        m.resource.clone(),
+                        hardware_id,
+                        Platform::Android,
+                        if emulator {
+                            DeviceKind::Emulator
+                        } else {
+                            DeviceKind::Physical
+                        },
+                        non_empty(&m.identity.model),
+                        None,
+                        non_empty(&m.identity.release),
+                        m.transports.clone(),
+                        true,
+                        ready,
+                    )
+                },
             );
         }
         unidentified.extend(android.unidentified.iter().cloned());
@@ -759,6 +789,7 @@ fn rebuild(state: &mut CacheState) {
             ),
         };
         apply_row(&mut info, row);
+        info.endpoints = endpoints(&info, row);
         devices.push(info);
     }
     // Seen but not stored yet (the poller stores them next): shown unregistered.
@@ -818,7 +849,23 @@ fn blank(
         checking_sessions: false,
         first_seen_ms: 0,
         last_seen_ms: 0,
+        standing: None,
+        // iOS reads nothing: every iOS device is Apple's. Android's comes with the identity, or
+        // from the store (`apply_row`).
+        manufacturer: (platform == Platform::Ios).then(|| ios::MANUFACTURER.to_owned()),
+        endpoints: Vec::new(),
     }
+}
+
+/// `DeviceInfo.endpoints` (P8a H1c): a **disconnected** Android device's remembered wireless
+/// endpoints (`DeviceRow::wireless_endpoints`: `ip:port` and mDNS names, never a USB serial or
+/// `emulator-<n>`), sorted and de-duplicated. A connected device gets none: its live
+/// `transports` already show how it is reached. iOS: none.
+fn endpoints(info: &DeviceInfo, row: &DeviceRow) -> Vec<String> {
+    if info.platform != Platform::Android || info.connected {
+        return Vec::new();
+    }
+    row.wireless_endpoints()
 }
 
 /// The store's facts where discovery has none, and the registry.
@@ -838,6 +885,9 @@ fn apply_row(info: &mut DeviceInfo, row: &DeviceRow) {
     }
     if info.coredevice_id.is_none() {
         info.coredevice_id = row.coredevice_id.clone();
+    }
+    if info.manufacturer.is_none() {
+        info.manufacturer = row.manufacturer.clone();
     }
     info.first_seen_ms = row.first_seen_ms;
     info.last_seen_ms = row.last_seen_ms;
@@ -936,6 +986,18 @@ fn tool_status(state: &CacheState) -> ToolStatus {
         .cloned(),
     );
     problems.extend(observed.round_problems.values().cloned());
+    problems.extend(observed.twins.iter().map(|(serial, twin)| {
+        format!(
+            "virtual-only: {serial} is also the host of {twin}; adb may pick either, so hostler \
+             does not read {serial}"
+        )
+    }));
+    problems.extend(observed.not_virtual.iter().map(|(serial, _, _)| {
+        format!(
+            "virtual-only: {serial} answered as a physical device, not an emulator; hostler does \
+             not read it"
+        )
+    }));
     // The contract has no "unknown" state: before the first check the state is `Missing`, never
     // `Ours` (P3bT5-6), and the problem says why.
     let adb_state = match (&paths.adb, &observed.adb_state) {
@@ -994,6 +1056,7 @@ fn tool_status(state: &CacheState) -> ToolStatus {
             .unreadable_since
             .and(state.sessions.reason.clone()),
         problems,
+        virtual_only: state.virtual_only,
     }
 }
 
@@ -1017,6 +1080,13 @@ pub struct DevicesService {
     json_dir: PathBuf,
     json_seq: AtomicU64,
     ios: bool,
+    /// P8 H0a: `HOSTLER_VIRTUAL_ONLY=1`, read once at construction, before any loop's first
+    /// tick; never changes while the service runs.
+    virtual_only: bool,
+    /// Unit tests: the adb server the virtual-only port check connects to, instead of the
+    /// settings' and the environment's (P8 H0a-2-3).
+    #[cfg(test)]
+    test_adb_target: Mutex<Option<AdbTarget>>,
     /// Identities by `seen_key`, and the keys being read now.
     identities: Mutex<HashMap<SeenKey, Known>>,
     in_flight: Mutex<HashSet<String>>,
@@ -1029,6 +1099,11 @@ pub struct DevicesService {
     last_event: Mutex<(Option<DevicesSnapshot>, i64)>,
     /// The catalog as the claims engine last could have read it.
     last_catalog: Mutex<Vec<ResourceInfo>>,
+    /// P8a H1c-2-7: the newest Android observation generation whose devices and transport
+    /// serials were persisted. An older refresh that completes later persists nothing, so a
+    /// serial's provenance (`wireless`) is always its newest observation's. Held across the
+    /// store writes; never with the cache lock.
+    android_persisted: Mutex<u64>,
     /// One sessions cycle at a time (the loop, `refresh_now`), with the last one's number and
     /// answer.
     sessions_cycle: tokio::sync::Mutex<Option<(u64, super::agent_device::SessionsPoll)>>,
@@ -1045,24 +1120,50 @@ pub struct DevicesService {
 }
 
 impl DevicesService {
+    /// P8 H0a/H1a: whether this service reads virtual devices only (`HOSTLER_VIRTUAL_ONLY=1`,
+    /// read once at construction).
+    pub fn virtual_only(&self) -> bool {
+        self.virtual_only
+    }
+
+    /// The service's own: `HOSTLER_VIRTUAL_ONLY` is read here, once, before any loop runs.
     pub fn new(
         store: Store,
         tools: ToolPaths,
         events: crate::service::events::EventBus,
     ) -> (Arc<Self>, Arc<DeviceCache>) {
-        DevicesService::with_clock(store, tools, events, Arc::new(SystemClock))
+        DevicesService::with_mode(
+            store,
+            tools,
+            events,
+            Arc::new(SystemClock),
+            virtual_only_from_env(),
+        )
     }
 
+    /// Tests: virtual-only discovery off, whatever the process environment holds.
     pub fn with_clock(
         store: Store,
         tools: ToolPaths,
         events: crate::service::events::EventBus,
         clock: Arc<dyn Clock>,
     ) -> (Arc<Self>, Arc<DeviceCache>) {
+        DevicesService::with_mode(store, tools, events, clock, false)
+    }
+
+    /// `with_clock` with virtual-only discovery (P8 H0a) given.
+    pub fn with_mode(
+        store: Store,
+        tools: ToolPaths,
+        events: crate::service::events::EventBus,
+        clock: Arc<dyn Clock>,
+        virtual_only: bool,
+    ) -> (Arc<Self>, Arc<DeviceCache>) {
         let settings = read_settings(&store);
         let cache = Arc::new(DeviceCache::default());
         {
             let mut state = cache.write();
+            state.virtual_only = virtual_only;
             state.rows = store.devices().unwrap_or_default();
             state.workspaces = workspaces_of(&store);
             state.tool_paths = tools.clone();
@@ -1109,6 +1210,9 @@ impl DevicesService {
             ios: cfg!(target_os = "macos")
                 || (cfg!(debug_assertions)
                     && std::env::var_os(TEST_PLATFORM_IOS_ENV).is_some_and(|v| v == "1")),
+            virtual_only,
+            #[cfg(test)]
+            test_adb_target: Mutex::new(None),
             identities: Mutex::new(HashMap::new()),
             in_flight: Mutex::new(HashSet::new()),
             jobs: Arc::new(Mutex::new(HashSet::new())),
@@ -1117,6 +1221,7 @@ impl DevicesService {
             long_passed: std::sync::atomic::AtomicBool::new(false),
             last_event: Mutex::new((None, 0)),
             last_catalog: Mutex::new(Vec::new()),
+            android_persisted: Mutex::new(0),
             sessions_cycle: tokio::sync::Mutex::new(None),
             cycles: AtomicU64::new(0),
             persisted: Mutex::new(None),
@@ -1238,6 +1343,12 @@ impl DevicesService {
     /// virtual devices and unidentified transports.
     pub fn list(&self, all: bool) -> DevicesSnapshot {
         self.recheck_foreign();
+        self.list_cached(all)
+    }
+
+    /// `list` from the cache alone: no tool call, no store read (P8a H1c-1: the standing join
+    /// takes it under the claims lock, after `list`'s slow recheck).
+    pub fn list_cached(&self, all: bool) -> DevicesSnapshot {
         // Captured under `publish`'s lock, where every `devices.changed` is committed; its
         // point is read there after the capture (spec §6.2, R-1).
         let last = self.last_event.lock().unwrap_or_else(|e| e.into_inner());
@@ -1274,6 +1385,19 @@ impl DevicesService {
         })
         .or_else(|| by(&|d| d.platform == Platform::Ios && d.hardware_id == device))
         .or_else(|| by(&|d| d.coredevice_id.as_deref() == Some(device) && !device.is_empty()))
+    }
+
+    /// The cached facts of `resource` now, and whether agent-device's status is unreadable,
+    /// under one guard of the cache (P8a H1c-1, H1c-2-2): no tool call, no store read, and no
+    /// read between the two samples.
+    pub fn cached_info(&self, resource: &ResourceId) -> Option<(DeviceInfo, bool)> {
+        let state = self.cache.read();
+        let info = state
+            .devices
+            .iter()
+            .find(|d| d.resource == *resource)
+            .cloned()?;
+        Some((info, state.sessions.unreadable_since.is_some()))
     }
 
     fn found(&self, device: &str) -> Result<DeviceInfo, HostlerError> {
@@ -1557,6 +1681,10 @@ impl DevicesService {
         if !foreign(&self.cache.read().observed.adb_state) {
             return;
         }
+        // P8 H0a: no adb client (not even `adb version`) while no server listens.
+        if self.virtual_only && !self.adb_server_listening() {
+            return;
+        }
         let guard = self.adb_guard();
         let now = match guard.recheck() {
             // The answer the recheck just cached: no second read.
@@ -1837,6 +1965,17 @@ impl DevicesService {
         stdin: Option<&[u8]>,
         timeout: Duration,
     ) -> Option<ToolOutput> {
+        // P8 H0a: the last check before any device call spawns; refused, nothing runs. An adb
+        // client also needs a listening server: with none it would start one, and a started
+        // server reads every attached phone. A limit we share: a server that dies between
+        // this check and the call is started again by that adb client.
+        if self.virtual_only
+            && (!self.virtual_call(tool, args)
+                || (tool == Tool::Adb && !self.adb_server_listening()))
+        {
+            tracing::debug!("virtual-only discovery: a {} call refused", tool.name());
+            return None;
+        }
         let env = self.env_pairs();
         // Only the names this tool may get (P3bT2-6): xcrun gets none.
         let env: Vec<(&str, &OsStr)> = env
@@ -1847,6 +1986,13 @@ impl DevicesService {
         // A fresh pass right before each adb call (P3-10, P3bT2-8); a refused guard spawns nothing.
         let adb_guard = if tool == Tool::Adb {
             match super::probes::adb_guard(self) {
+                // P8 H0a-2: virtual-only, the guard's own probe found no server (it may have
+                // stopped since the port check): a client would start one, so refuse. A server
+                // of another version is refused by the guard itself, in both modes.
+                Ok(_) if self.virtual_only && self.adb_guard().server() == ServerSeen::None => {
+                    tracing::debug!("virtual-only discovery: the adb server is gone");
+                    return None;
+                }
                 Ok(pass) => Some(pass),
                 Err(refused) => {
                     tracing::debug!("adb guard: {refused:?}");
@@ -1880,6 +2026,49 @@ impl DevicesService {
         Some(out)
     }
 
+    /// P8 H0a: whether a call may run under `HOSTLER_VIRTUAL_ONLY=1`. adb: the calls that read
+    /// no device (`devices -l`, `version`; never `start-server`), and `-s <serial>` only for a
+    /// serial the last `adb devices -l` listed as a virtual transport (`virtual_transport`)
+    /// whose identity did not answer as a physical device. xcrun: never `devicectl`.
+    /// `ideviceinfo`: never. The emulator, `plutil` and `node` (agent-device's own state) read
+    /// no physical device.
+    ///
+    /// A limit we share (P8-L2): adb resolves `-s` when it runs, so a physical device whose
+    /// serial is exactly `emulator-<digits>` (a deliberately spoofed one) passes this check, as
+    /// it passes projectTooling's.
+    ///
+    /// Another (P8-L7): a phone whose TCP debugging port someone forwards to localhost:5555 is
+    /// named `emulator-5554` by adb's own emulator scan. Its first identity read (a read-only
+    /// getprop) runs before the non-QEMU answer drops it; projectTooling has the same limit.
+    fn virtual_call(&self, tool: Tool, args: &[&OsStr]) -> bool {
+        match tool {
+            Tool::Adb => match args {
+                [first, ..] if *first == "-s" => {
+                    let Some(serial) = args.get(1) else {
+                        return false;
+                    };
+                    let state = self.cache.read();
+                    let observed = &state.observed;
+                    observed
+                        .android_lines
+                        .iter()
+                        .flatten()
+                        .any(|l| *serial == l.serial.as_str() && virtual_transport(l))
+                        && !observed
+                            .not_virtual
+                            .iter()
+                            .any(|(s, _, _)| *serial == s.as_str())
+                }
+                [one] => *one == "version",
+                [devices, l] => *devices == "devices" && *l == "-l",
+                _ => false,
+            },
+            Tool::Xcrun => args.first().is_none_or(|first| *first != "devicectl"),
+            Tool::Ideviceinfo => false,
+            Tool::Emulator | Tool::Plutil | Tool::Node => true,
+        }
+    }
+
     /// `adb devices -l`, applied at once; identity and boot reads run on their own and apply
     /// the last answer again when they finish, so one hung phone never holds back another
     /// (P3bT5-3).
@@ -1888,6 +2077,11 @@ impl DevicesService {
             self.android_gone(self.now());
             return;
         };
+        // P8 H0a: no adb command at all (an adb client would start a server) until one listens.
+        if self.virtual_only && !self.adb_server_listening() {
+            self.android_no_server(self.now());
+            return;
+        }
         let svc = self.clone();
         let result = self
             .gate
@@ -1901,7 +2095,101 @@ impl DevicesService {
             }
             AdbRound::Refused(refused) => self.android_refused(refused, self.now()),
             AdbRound::Failed(why) => self.android_failed(&why, self.now()),
+            AdbRound::NoServer => self.android_no_server(self.now()),
         }
+    }
+
+    /// P8 H0a: whether the configured adb server's port accepts a TCP connection now. Only a
+    /// connect: no adb client runs, so nothing can start a server.
+    pub(crate) fn adb_server_listening(&self) -> bool {
+        #[cfg(test)]
+        let target = self
+            .test_adb_target
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .unwrap_or_else(|| adb_addr(&self.settings()));
+        #[cfg(not(test))]
+        let target = adb_addr(&self.settings());
+        match target {
+            AdbTarget::Tcp(addr) => {
+                use std::net::ToSocketAddrs;
+                (addr.host.as_str(), addr.port)
+                    .to_socket_addrs()
+                    .ok()
+                    .and_then(|mut a| a.next())
+                    .is_some_and(|to| {
+                        std::net::TcpStream::connect_timeout(&to, probes::PROBE_BOUND).is_ok()
+                    })
+            }
+            AdbTarget::Unreadable | AdbTarget::TestNoServer => false,
+        }
+    }
+
+    /// P8 HR-8 (P8-L25): virtual-only takes over only virtual devices (an AVD or a simulator).
+    /// A takeover of a physical one is refused before any plan, so no stop target naming it
+    /// (an `agent-device close --udid|--serial <phone>`) ever reaches the CLI. Its sessions
+    /// stay listed and keep blocking (the safety checks); only their stopping is refused. A
+    /// device the cache does not know is refused too. Other resources are not devices' business.
+    pub fn takeover_allowed(&self, r: &ResourceId) -> Result<(), HostlerError> {
+        if !self.virtual_only || r.kind() != Some(crate::contract::claims::ResourceKind::Device) {
+            return Ok(());
+        }
+        let info = self.cache.info(r);
+        if info
+            .as_ref()
+            .is_some_and(|i| matches!(i.kind, DeviceKind::Emulator | DeviceKind::Simulator))
+        {
+            return Ok(());
+        }
+        let display = info.and_then(|i| i.alias).unwrap_or_else(|| r.0.clone());
+        let mut e = claim_errors::seizure_failed(
+            &display,
+            "virtual-only: hostler takes over only emulators and simulators, and stops no \
+             session on a physical device",
+        );
+        e.recovery = Some(
+            "a person ends the session on that device, or runs hostler without \
+             HOSTLER_VIRTUAL_ONLY"
+                .into(),
+        );
+        Err(e)
+    }
+
+    /// P8 H0a-2-1: virtual-only boots an AVD only while an adb server listens: a started
+    /// emulator runs the SDK's adb client itself, which would start a server that reads every
+    /// attached phone.
+    pub(crate) fn virtual_boot_allowed(&self) -> Result<(), String> {
+        if self.virtual_only && !self.adb_server_listening() {
+            return Err(NO_SERVER_BOOT.into());
+        }
+        Ok(())
+    }
+
+    /// P8 H0a: virtual-only and no adb server: no adb call ran; what adb said is forgotten,
+    /// and the problem says why.
+    fn android_no_server(&self, now: i64) {
+        let mut state = self.cache.write();
+        state.observed.forget_android();
+        state.observed.not_virtual.clear();
+        state.observed.twins.clear();
+        state.observed.adb_state = Some(AdbState::Missing);
+        state.observed.android_problem = Some(NO_SERVER_PROBLEM.into());
+        state.at_ms = now;
+        rebuild(&mut state);
+        drop(state);
+        self.publish();
+    }
+
+    /// P8 H0a: `line`'s identity answered as a physical device. It leaves the listing, so no
+    /// call reads it again while it stays listed, and it shows as a problem.
+    fn not_virtual(&self, line: &AdbLine) {
+        let key = android::seen_key(line);
+        let mut state = self.cache.write();
+        if let Some(lines) = &mut state.observed.android_lines {
+            lines.retain(|l| android::seen_key(l) != key);
+        }
+        state.observed.not_virtual.insert(key);
     }
 
     /// The transports with the identities known now.
@@ -1970,20 +2258,7 @@ impl DevicesService {
                 .map(|m| m.resource.clone())
                 .collect()
         };
-        for m in &merged {
-            let hardware = (!m.identity.qemu).then(|| m.identity.serialno.trim().to_owned());
-            self.record_seen(&android_seen(m), now);
-            for t in &m.transports {
-                if let Err(e) = self.store().add_device_serial(
-                    &m.resource,
-                    hardware.as_deref(),
-                    &t.address,
-                    now,
-                ) {
-                    tracing::warn!("cannot record a transport serial: {e:#}");
-                }
-            }
-        }
+        self.persist_android(generation, &merged, now);
         let rows = self.store().devices().unwrap_or_default();
         {
             let mut state = self.cache.write();
@@ -2001,6 +2276,36 @@ impl DevicesService {
             rebuild(&mut state);
         }
         self.publish();
+    }
+
+    /// Stores the devices of observation `generation` with their transport serials, each with
+    /// its provenance (H1c-4: the transport's kind). Ordered by generation (H1c-2-7): a refresh
+    /// older than one already persisted writes nothing; `false` then.
+    fn persist_android(&self, generation: u64, merged: &[Merged], now: i64) -> bool {
+        let mut persisted = self
+            .android_persisted
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if generation < *persisted {
+            return false;
+        }
+        *persisted = generation;
+        for m in merged {
+            let hardware = (!m.identity.qemu).then(|| m.identity.serialno.trim().to_owned());
+            self.record_seen(&android_seen(m), now);
+            for t in &m.transports {
+                if let Err(e) = self.store().add_device_serial(
+                    &m.resource,
+                    hardware.as_deref(),
+                    &t.address,
+                    t.kind == TransportKind::Wifi,
+                    now,
+                ) {
+                    tracing::warn!("cannot record a transport serial: {e:#}");
+                }
+            }
+        }
+        true
     }
 
     /// No adb now (a changed path that finds none): its old answer is forgotten (P3bT5-6).
@@ -2071,6 +2376,10 @@ impl DevicesService {
             return AdbRound::Refused(Refused::NoClientVersion);
         }
         if guard.server() == ServerSeen::None {
+            // P8 H0a: virtual-only never starts a server.
+            if self.virtual_only {
+                return AdbRound::NoServer;
+            }
             let env = self.env_pairs();
             let env: Vec<(&str, &OsStr)> = env
                 .iter()
@@ -2097,7 +2406,16 @@ impl DevicesService {
         if out.status != Some(0) || out.truncated || !text.contains("List of devices attached") {
             return AdbRound::Failed(format!("it exited with {:?}", out.status));
         }
-        AdbRound::Lines(android::parse_devices_l(&text))
+        let mut lines = android::parse_devices_l(&text);
+        // P8 H0a: every later read (identity, boot, telemetry, installs) starts from these lines.
+        if self.virtual_only {
+            let mut state = self.cache.write();
+            let observed = &mut state.observed;
+            let twins;
+            (lines, twins) = virtual_lines(lines, &mut observed.not_virtual);
+            observed.twins = twins;
+        }
+        AdbRound::Lines(lines)
     }
 
     /// The identity script for every `device` transport whose `seen_key` is new (P-13), with the
@@ -2140,6 +2458,14 @@ impl DevicesService {
                         move || svc.identity(&adb, &serial)
                     })
                     .await;
+                // P8 H0a: an emulator serial that answers as a physical device is not virtual.
+                let id = match id {
+                    Some(id) if svc.virtual_only && !id.qemu => {
+                        svc.not_virtual(&line);
+                        None
+                    }
+                    id => id,
+                };
                 let now = svc.now();
                 svc.identities
                     .lock()
@@ -2173,7 +2499,7 @@ impl DevicesService {
             .remove(key);
     }
 
-    /// IDENTITY, never trimmed (a phone's last three lines are empty), then `emu avd name` for
+    /// IDENTITY, never trimmed (a phone's AVD and qemu lines are empty), then `emu avd name` for
     /// an emulator without `ro.boot.qemu.avd_name`.
     fn identity(&self, adb: &Path, serial: &str) -> Option<Identity> {
         let args = [
@@ -2320,6 +2646,7 @@ impl DevicesService {
                     name: Some(name.clone()),
                     os_version: None,
                     coredevice_id: None,
+                    manufacturer: None,
                 },
                 now,
             );
@@ -2344,7 +2671,13 @@ impl DevicesService {
         let (physical, simulators) = self
             .gate
             .run(Lane::DiscoveryIos, None, move || {
-                (svc.devicectl_list(&xcrun), svc.simctl_list(&xcrun))
+                // P8 H0a: no physical iPhone is read; none is listed, and nothing fails.
+                let physical = if svc.virtual_only {
+                    Ok(Vec::new())
+                } else {
+                    svc.devicectl_list(&xcrun)
+                };
+                (physical, svc.simctl_list(&xcrun))
             })
             .await;
         self.apply_ios(physical, simulators, self.now());
@@ -2369,6 +2702,7 @@ impl DevicesService {
                 name: non_empty(&p.name),
                 os_version: p.os_version.clone(),
                 coredevice_id: non_empty(&p.coredevice_id),
+                manufacturer: Some(ios::MANUFACTURER.to_owned()),
             })
             .chain(simulators.iter().flatten().map(|s| DeviceSeen {
                 resource: ios::resource_of_simulator(s),
@@ -2378,6 +2712,7 @@ impl DevicesService {
                 name: non_empty(&s.name),
                 os_version: non_empty(&s.runtime),
                 coredevice_id: None,
+                manufacturer: Some(ios::MANUFACTURER.to_owned()),
             }))
             .collect();
         for d in &seen {
@@ -2490,6 +2825,8 @@ impl DevicesService {
                     && d.os_version.as_ref().or(row.os_version.as_ref()) == row.os_version.as_ref()
                     && d.coredevice_id.as_ref().or(row.coredevice_id.as_ref())
                         == row.coredevice_id.as_ref()
+                    && d.manufacturer.as_ref().or(row.manufacturer.as_ref())
+                        == row.manufacturer.as_ref()
                     && now - row.last_seen_ms < SEEN_WRITE_MS
             });
         if unchanged {
@@ -2595,6 +2932,21 @@ impl DevicesService {
                     .into_iter()
                     .map(|mut r| {
                         let key = r.key();
+                        // HR2-2: a session whose path no longer canonicalizes keeps the last
+                        // canonical path a read gave it (restored from the store after a
+                        // restart), for forget and prune; grants never read it.
+                        let last = super::agent_device::LAST_WORKSPACE;
+                        if r.stop.get(last).is_none()
+                            && let Some(before) = state
+                                .sessions
+                                .raw
+                                .iter()
+                                .find(|p| p.key() == key)
+                                .and_then(|p| p.stop.get(last).cloned())
+                            && let Some(stop) = r.stop.as_object_mut()
+                        {
+                            stop.insert(last.into(), before);
+                        }
                         r.since_ms = state.sessions.first_seen.get(&key).copied().unwrap_or(now);
                         first_seen.insert(key, r.since_ms);
                         // A fresh read: mapped from now on against the devices of now.
@@ -2977,6 +3329,39 @@ impl DevicesService {
     }
 }
 
+/// P8 H0a: a virtual `adb devices -l` transport: no `usb:` field, and a serial of exactly
+/// `emulator-<digits>` (the allowlist's `EmulatorSerial` rule; `emulator-lab:5555`,
+/// `emulator-5554:5555`, `emulator-` and `emulator-abc` are not).
+fn virtual_transport(line: &AdbLine) -> bool {
+    line.usb.is_none() && tools::is_emulator_serial(&line.serial)
+}
+
+/// P8 H0a, virtual-only: what is left of an `adb devices -l` listing. Virtual transports only;
+/// less those whose identity answered as a physical device (`not_virtual`, forgotten once no
+/// longer listed); less an emulator serial that is also the host of another listed serial
+/// (H0a-3: adb matches `-s emulator-5554` to `emulator-5554:5555` too, so the read could reach
+/// that one). Returns those twins too, by serial.
+fn virtual_lines(
+    lines: Vec<AdbLine>,
+    not_virtual: &mut BTreeSet<SeenKey>,
+) -> (Vec<AdbLine>, BTreeMap<String, String>) {
+    not_virtual.retain(|key| lines.iter().any(|l| android::seen_key(l) == *key));
+    let mut twins = BTreeMap::new();
+    for line in lines.iter().filter(|l| virtual_transport(l)) {
+        let host = format!("{}:", line.serial);
+        if let Some(twin) = lines.iter().find(|l| l.serial.starts_with(&host)) {
+            twins.insert(line.serial.clone(), twin.serial.clone());
+        }
+    }
+    let kept = lines
+        .into_iter()
+        .filter(virtual_transport)
+        .filter(|l| !not_virtual.contains(&android::seen_key(l)))
+        .filter(|l| !twins.contains_key(&l.serial))
+        .collect();
+    (kept, twins)
+}
+
 fn internal(e: anyhow::Error) -> HostlerError {
     HostlerError {
         code: crate::contract::ErrorCode::Internal,
@@ -3007,6 +3392,8 @@ enum AdbRound {
     Lines(Vec<AdbLine>),
     Refused(Refused),
     Failed(String),
+    /// P8 H0a: virtual-only and no server listens; no adb call ran.
+    NoServer,
 }
 
 /// The poller's loops, as their problems name them.
@@ -3122,6 +3509,7 @@ fn android_seen(m: &Merged) -> DeviceSeen {
         name: emulator.then(|| m.identity.avd_name.clone()).flatten(),
         os_version: non_empty(&m.identity.release),
         coredevice_id: None,
+        manufacturer: m.identity.manufacturer.as_deref().and_then(non_empty),
     }
 }
 
@@ -3134,6 +3522,7 @@ fn seen_of(info: &DeviceInfo) -> DeviceSeen {
         name: info.name.clone(),
         os_version: info.os_version.clone(),
         coredevice_id: info.coredevice_id.clone(),
+        manufacturer: info.manufacturer.clone(),
     }
 }
 
@@ -3464,9 +3853,14 @@ mod tests {
     }
 
     fn world_with(store: Store, tools: ToolPaths) -> World {
+        world_mode(store, tools, false)
+    }
+
+    /// A world with virtual-only discovery (P8 H0a) given, never from the environment.
+    fn world_mode(store: Store, tools: ToolPaths, virtual_only: bool) -> World {
         let clock = Arc::new(TestClock(AtomicI64::new(1_000_000)));
         let (tx, events) = crate::service::events::EventBus::channel(256);
-        let (svc, cache) = DevicesService::with_clock(store, tools, tx, clock.clone());
+        let (svc, cache) = DevicesService::with_mode(store, tools, tx, clock.clone(), virtual_only);
         World {
             svc,
             cache,
@@ -3474,6 +3868,9 @@ mod tests {
             events,
         }
     }
+
+    /// Past the store's one-minute rewrite throttle for an unchanged serial list.
+    const SERIAL_REWRITE_TEST_MS: i64 = 61_000;
 
     fn world() -> World {
         world_with(Store::open_in_memory().unwrap(), ToolPaths::default())
@@ -3540,6 +3937,7 @@ mod tests {
             sdk: Some(35),
             avd_name: None,
             qemu: false,
+            manufacturer: None,
         }
     }
 
@@ -3551,6 +3949,7 @@ mod tests {
             sdk: Some(35),
             avd_name: Some(avd.into()),
             qemu: true,
+            manufacturer: None,
         }
     }
 
@@ -3577,6 +3976,140 @@ mod tests {
         let row = w.svc.store().device(&info.resource).unwrap().unwrap();
         assert!(!row.registered());
         assert_eq!(row.serials[0].serial, "SERIAL0001");
+    }
+
+    /// P8a H1c: the manufacturer read with the identity reaches the device and the store, and a
+    /// later read without one keeps it. A connected phone has no endpoints (its transports show
+    /// them); disconnected, it lists its remembered wireless ones, never its USB serial.
+    #[test]
+    fn manufacturer_and_endpoints_follow_the_store() {
+        let w = world();
+        let usb = line("R5CT000TEST", "device", Some("1-1"));
+        let wifi = line("192.0.2.10:5555", "device", None);
+        let mdns = line(
+            "adb-R5CT000TEST-AbCdEf._adb-tls-connect._tcp",
+            "device",
+            None,
+        );
+        let mut id = phone("R5CT000TEST", "SM-S937B");
+        id.manufacturer = Some("samsung".into());
+        for l in [&usb, &wifi, &mdns] {
+            w.learn(l, id.clone());
+        }
+        w.adb(&[usb.clone(), wifi.clone(), mdns.clone()]);
+        let info = w.info("R5CT000TEST");
+        assert!(info.connected);
+        assert_eq!(info.manufacturer.as_deref(), Some("samsung"));
+        assert_eq!(info.transports.len(), 3);
+        assert!(info.endpoints.is_empty(), "{:?}", info.endpoints);
+        let row = w.svc.store().device(&info.resource).unwrap().unwrap();
+        assert_eq!(row.manufacturer.as_deref(), Some("samsung"));
+
+        // Gone: disconnected, the store's manufacturer and wireless endpoints, sorted.
+        w.advance(1_000);
+        w.adb(&[]);
+        let info = w.info("device:android:R5CT000TEST");
+        assert!(!info.connected);
+        assert_eq!(info.manufacturer.as_deref(), Some("samsung"));
+        assert_eq!(
+            info.endpoints,
+            [
+                "192.0.2.10:5555",
+                "adb-R5CT000TEST-AbCdEf._adb-tls-connect._tcp"
+            ]
+        );
+        let listed = w.svc.list(true);
+        let listed = listed
+            .devices
+            .iter()
+            .find(|d| d.resource == info.resource)
+            .unwrap();
+        assert_eq!(listed.endpoints, info.endpoints);
+        assert_eq!(
+            w.svc.show("R5CT000TEST").unwrap().info.endpoints,
+            info.endpoints
+        );
+
+        // Back on USB with a 7-line identity (no manufacturer): the stored one stays.
+        w.advance(SEEN_WRITE_MS + 1);
+        let usb2 = AdbLine {
+            transport_id: Some(9),
+            ..usb
+        };
+        w.learn(&usb2, phone("R5CT000TEST", "SM-S937B"));
+        w.adb(std::slice::from_ref(&usb2));
+        let info = w.info("R5CT000TEST");
+        assert!(info.connected);
+        assert_eq!(info.manufacturer.as_deref(), Some("samsung"));
+        assert!(info.endpoints.is_empty());
+        let row = w.svc.store().device(&info.resource).unwrap().unwrap();
+        assert_eq!(row.manufacturer.as_deref(), Some("samsung"));
+        assert_eq!(row.last_seen_ms, w.now(), "the read was written");
+
+        // An emulator that is gone remembers `emulator-5554`: never an endpoint.
+        let emu = line("emulator-5554", "device", None);
+        w.learn(&emu, emulator("Pixel_9"));
+        w.adb(&[emu]);
+        w.advance(1_000);
+        w.adb(&[]);
+        let avd = w.info("device:android:avd:Pixel_9");
+        assert!(!avd.connected);
+        assert!(avd.endpoints.is_empty(), "{:?}", avd.endpoints);
+        assert_eq!(avd.manufacturer, None);
+    }
+
+    /// P8a H1c: iOS devices are Apple's, in the cache and in the store.
+    /// P8a H1c-2-7: serial provenance is persisted in observation order. A newer refresh sees
+    /// the address on USB and persists it; an older refresh that had seen it on Wi-Fi completes
+    /// later and persists nothing. After a reload the address is no endpoint.
+    #[test]
+    fn an_older_refresh_never_overwrites_newer_provenance() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("hostler.db");
+        let w = world_with(Store::open(&db).unwrap(), ToolPaths::default());
+        let wifi = line("192.0.2.10:5555", "device", None);
+        let usb = line("192.0.2.10:5555", "device", Some("1-1"));
+        for l in [&wifi, &usb] {
+            w.learn(l, phone("R5CT000TEST", "SM-S937B"));
+        }
+        let (seen_on_wifi, _) = w.svc.merged(std::slice::from_ref(&wifi));
+        let (seen_on_usb, _) = w.svc.merged(std::slice::from_ref(&usb));
+        let r = ResourceId("device:android:R5CT000TEST".into());
+        let endpoints = || {
+            Store::open(&db)
+                .unwrap()
+                .device(&r)
+                .unwrap()
+                .unwrap()
+                .wireless_endpoints()
+        };
+        // Completions out of order: generation 2 (USB) first, then generation 1 (Wi-Fi).
+        assert!(w.svc.persist_android(2, &seen_on_usb, w.now()));
+        w.advance(SERIAL_REWRITE_TEST_MS);
+        assert!(!w.svc.persist_android(1, &seen_on_wifi, w.now()));
+        assert!(endpoints().is_empty(), "the older Wi-Fi read was persisted");
+        // A newer Wi-Fi observation does count.
+        w.advance(SERIAL_REWRITE_TEST_MS);
+        assert!(w.svc.persist_android(3, &seen_on_wifi, w.now()));
+        assert_eq!(endpoints(), ["192.0.2.10:5555"]);
+    }
+
+    #[test]
+    fn ios_devices_are_apples() {
+        let w = world();
+        let sim = Simulator {
+            udid: "00000000-0000-4000-8000-0000000000D0".into(),
+            name: "iPhone Air".into(),
+            runtime: "iOS 26.0".into(),
+            booted: true,
+            last_booted_at: None,
+        };
+        w.svc.test_ios(Vec::new(), vec![sim]);
+        let info = w.info("00000000-0000-4000-8000-0000000000D0");
+        assert_eq!(info.manufacturer.as_deref(), Some("Apple"));
+        assert!(info.endpoints.is_empty());
+        let row = w.svc.store().device(&info.resource).unwrap().unwrap();
+        assert_eq!(row.manufacturer.as_deref(), Some("Apple"));
     }
 
     #[test]
@@ -5024,5 +5557,423 @@ mod tests {
         std::fs::write(record("00008101-000A00000000001A"), b"").unwrap();
         assert!(w.svc.ios_battery_in(&r1, &missing).is_none());
         assert_eq!(ideviceinfo_calls(dir.path()), 1);
+    }
+
+    fn virtual_world() -> World {
+        world_mode(Store::open_in_memory().unwrap(), ToolPaths::default(), true)
+    }
+
+    /// P8 H1a: `ToolStatus.virtual_only` reports the service's flag, in `devices.list` and in
+    /// `devices.changed`'s snapshot alike.
+    #[test]
+    fn tool_status_reports_virtual_only() {
+        let w = world();
+        assert!(!w.svc.virtual_only());
+        assert!(!w.svc.list(false).tools.virtual_only);
+        let w = virtual_world();
+        assert!(w.svc.virtual_only());
+        assert!(w.svc.list(false).tools.virtual_only);
+        assert!(w.svc.cache.snapshot().tools.virtual_only);
+    }
+
+    /// P8 H0a: the last check before a spawn. adb reads only a serial the last `adb devices -l`
+    /// listed as a virtual transport (`emulator-<digits>`, no `usb:` field), whatever the
+    /// discovery kept; never `start-server`; xcrun never runs devicectl; ideviceinfo never runs.
+    /// Fixture worlds are off unless asked, whatever the environment holds.
+    #[test]
+    fn virtual_only_calls_read_only_emulator_transports() {
+        let w = virtual_world();
+        let allowed = |tool, args: &[&'static str]| {
+            let args: Vec<&OsStr> = args.iter().map(|a| OsStr::new(*a)).collect();
+            w.svc.virtual_call(tool, &args)
+        };
+        // Before any `adb devices -l`: no serial is known, so none is read.
+        assert!(!allowed(Tool::Adb, &["-s", "emulator-5554", "shell", "x"]));
+        // The lines as adb gave them, unfiltered here: the check does not rely on the filter.
+        let lines = [
+            line("SERIAL0001", "device", Some("1-1")),
+            line("emulator-5554", "device", None),
+            line("emulator-5556", "device", Some("1-2")),
+            line("192.168.0.2:5555", "device", None),
+            line("adb-SERIAL0002-a._adb-tls-connect._tcp", "device", None),
+            line("emulator-lab:5555", "device", None),
+            line("emulator-5560:5555", "device", None),
+            line("emulator-", "device", None),
+            line("emulator-abc", "device", None),
+        ];
+        w.adb(&lines);
+        let virtual_serials: Vec<&str> = lines
+            .iter()
+            .filter(|l| virtual_transport(l))
+            .map(|l| l.serial.as_str())
+            .collect();
+        assert_eq!(virtual_serials, ["emulator-5554"]);
+        // H0a-3: next to `emulator-5554:5555`, `emulator-5554` is not read for that listing.
+        let mut not_virtual = BTreeSet::new();
+        let (kept, twins) = virtual_lines(lines.to_vec(), &mut not_virtual);
+        assert_eq!(kept, [line("emulator-5554", "device", None)]);
+        assert_eq!(twins, BTreeMap::new());
+        let with_twin = [
+            line("emulator-5554", "device", None),
+            line("emulator-5554:5555", "device", None),
+            line("emulator-5556", "device", None),
+        ];
+        let (kept, twins) = virtual_lines(with_twin.to_vec(), &mut not_virtual);
+        assert_eq!(kept, [line("emulator-5556", "device", None)]);
+        assert_eq!(
+            twins,
+            BTreeMap::from([("emulator-5554".to_owned(), "emulator-5554:5555".to_owned())])
+        );
+        assert!(allowed(Tool::Adb, &["-s", "emulator-5554", "shell", "x"]));
+        assert!(allowed(Tool::Adb, &["-s", "emulator-5554", "emu", "kill"]));
+        for serial in [
+            "SERIAL0001",
+            "emulator-5556",
+            "192.168.0.2:5555",
+            "adb-SERIAL0002-a._adb-tls-connect._tcp",
+            "emulator-lab:5555",
+            "emulator-5560:5555",
+            "emulator-",
+            "emulator-abc",
+            "emulator-5558",
+        ] {
+            assert!(
+                !allowed(Tool::Adb, &["-s", serial, "shell", "x"]),
+                "{serial}"
+            );
+        }
+        assert!(!allowed(Tool::Adb, &["-s"]));
+        assert!(allowed(Tool::Adb, &["devices", "-l"]));
+        assert!(allowed(Tool::Adb, &["version"]));
+        assert!(!allowed(Tool::Adb, &["start-server"]));
+        assert!(!allowed(Tool::Adb, &["devices"]));
+        assert!(!allowed(Tool::Adb, &["shell", "x"]));
+        assert!(!allowed(Tool::Xcrun, &["devicectl", "list", "devices"]));
+        assert!(!allowed(
+            Tool::Xcrun,
+            &["devicectl", "device", "info", "apps"]
+        ));
+        assert!(allowed(
+            Tool::Xcrun,
+            &["simctl", "list", "devices", "--json"]
+        ));
+        assert!(!allowed(Tool::Ideviceinfo, &["-u", "x"]));
+        assert!(allowed(Tool::Emulator, &["-list-avds"]));
+        assert!(allowed(Tool::Plutil, &["-convert", "json"]));
+
+        // An emulator serial whose identity answered as a physical device: not read again while
+        // listed, and a problem.
+        w.svc.not_virtual(&line("emulator-5554", "device", None));
+        assert!(!allowed(Tool::Adb, &["-s", "emulator-5554", "shell", "x"]));
+        w.svc.refresh_android(w.now());
+        assert_eq!(
+            w.svc.list(true).tools.problems,
+            [
+                "virtual-only: emulator-5554 answered as a physical device, not an emulator; \
+              hostler does not read it"
+            ]
+        );
+        assert!(!world().svc.virtual_only, "fixture worlds are off");
+    }
+
+    /// P8 HR-8: virtual-only allows a takeover of an AVD or a simulator only; a physical device
+    /// or one the cache does not know is refused, naming virtual-only. Other resources and the
+    /// normal mode are untouched.
+    #[test]
+    fn virtual_only_takes_over_only_virtual_devices() {
+        for virtual_only in [true, false] {
+            let w = world_mode(
+                Store::open_in_memory().unwrap(),
+                ToolPaths::default(),
+                virtual_only,
+            );
+            let usb = line("SERIAL0001", "device", Some("1-1"));
+            w.learn(&usb, phone("SERIAL0001", "Pixel 9"));
+            w.adb(&[usb]);
+            w.svc.apply_avds(vec!["Pixel_9".into()], w.now());
+            w.svc.test_ios(Vec::new(), Vec::new());
+            let allowed = |r: &str| w.svc.takeover_allowed(&ResourceId(r.into()));
+            assert!(allowed("device:android:avd:Pixel_9").is_ok());
+            assert!(allowed("screen").is_ok());
+            for r in ["device:android:SERIAL0001", "device:android:UNKNOWN0001"] {
+                match allowed(r) {
+                    Ok(()) => assert!(!virtual_only, "{r}"),
+                    Err(e) => {
+                        assert!(virtual_only, "{r}");
+                        assert_eq!(e.code, ErrorCode::SeizureFailed);
+                        assert!(
+                            e.message
+                                .contains("virtual-only: hostler takes over only emulators"),
+                            "{}",
+                            e.message
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// The fake tools (the `fake_tool` example) as `tools` in `<dir>/bin`, answering `script`.
+    fn fake_tool_dir(tools: &[Tool], script: &serde_json::Value) -> tempfile::TempDir {
+        let exe = escargot::CargoBuild::new()
+            .example("fake_tool")
+            .manifest_path(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml"))
+            .run()
+            .expect("building the fake_tool example")
+            .path()
+            .to_path_buf();
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("bin")).unwrap();
+        for tool in tools {
+            std::fs::copy(&exe, dir.path().join("bin").join(tool.file_name())).unwrap();
+        }
+        std::fs::write(dir.path().join("script.json"), script.to_string()).unwrap();
+        dir
+    }
+
+    /// The logged calls as (tool, args).
+    fn fake_calls(dir: &Path) -> Vec<(String, Vec<String>)> {
+        std::fs::read_to_string(dir.join("calls.log"))
+            .unwrap_or_default()
+            .lines()
+            .map(|l| {
+                let v: serde_json::Value = serde_json::from_str(l).unwrap();
+                let args = v["args"].as_array().unwrap();
+                (
+                    v["tool"].as_str().unwrap().to_owned(),
+                    args.iter()
+                        .map(|a| a.as_str().unwrap().to_owned())
+                        .collect(),
+                )
+            })
+            .collect()
+    }
+
+    /// A fake adb server answering `host:version` with 41, as hostler's fake adb client is.
+    fn fake_adb_server() -> u16 {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for mut s in listener.incoming().flatten() {
+                let mut req = [0u8; 16];
+                if s.read_exact(&mut req).is_ok() && &req == b"000chost:version" {
+                    let _ = s.write_all(b"OKAY00040029");
+                }
+            }
+        });
+        port
+    }
+
+    /// A port nothing listens on.
+    fn closed_port() -> u16 {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap().port()
+    }
+
+    /// 127.0.0.1:`port`.
+    fn loopback(port: u16) -> AdbTarget {
+        AdbTarget::Tcp(AdbServerAddr {
+            host: "127.0.0.1".into(),
+            port,
+        })
+    }
+
+    /// The guard's probe bound in these tests: Windows refuses a connect to a closed loopback
+    /// port only after about 2 s, past `PROBE_BOUND`, so with 1 s a closed port reads as
+    /// "unknown" there and the guard refuses every adb call in both modes. Long enough for the
+    /// refusal, so a closed port is "no server" on every platform.
+    const GUARD_BOUND: Duration = Duration::from_secs(5);
+
+    /// Points the virtual-only port check at `preflight` and the adb guard at `guard`, never at
+    /// a server the settings or the environment name (H0a-2-3: an inherited `ADB_SERVER_SOCKET`
+    /// would win over a recorded port). The port check keeps `PROBE_BOUND`: on Windows it times
+    /// out on a closed port, which virtual-only refuses as it refuses a refused connect.
+    fn adb_targets(w: &World, preflight: AdbTarget, guard: AdbTarget) {
+        *w.svc.test_adb_target.lock().unwrap() = Some(preflight);
+        let adb = w.svc.tools().adb;
+        *w.svc.guard.write().unwrap() = Arc::new(AdbGuard::new(guard, adb).with_bound(GUARD_BOUND));
+    }
+
+    /// A world on fake adb and xcrun, its adb server (port check and guard) at `port`.
+    fn fake_world(virtual_only: bool, port: u16) -> (World, tempfile::TempDir) {
+        let dir = fake_tool_dir(
+            &[Tool::Adb, Tool::Xcrun],
+            &serde_json::json!([
+                {"tool": "adb", "args_prefix": ["version"],
+                 "stdout": "Android Debug Bridge version 1.0.41\nVersion 35.0.2-12147458\n"},
+                {"tool": "adb", "args_prefix": ["devices", "-l"],
+                 "stdout": "List of devices attached\n\n"},
+                {"tool": "adb", "args_prefix": ["-s"], "stdout": "x\n"},
+                {"tool": "xcrun", "args_prefix": ["devicectl"]},
+            ]),
+        );
+        let bin = dir.path().join("bin");
+        let tools = ToolPaths {
+            adb: Some(bin.join(Tool::Adb.file_name())),
+            xcrun: Some(bin.join(Tool::Xcrun.file_name())),
+            ..ToolPaths::default()
+        };
+        let w = world_mode(Store::open_in_memory().unwrap(), tools, virtual_only);
+        adb_targets(&w, loopback(port), loopback(port));
+        (w, dir)
+    }
+
+    /// P8 H0a-2: the port check found a server, but the guard's own probe then finds none (the
+    /// server stopped in between): virtual-only refuses, so no adb client launches. Off, the
+    /// same call runs (its client would start a server). The client's version is read first, as
+    /// a running service has it; that read starts no server.
+    #[test]
+    fn virtual_only_guard_refuses_a_server_gone_after_the_port_check() {
+        let live = fake_adb_server();
+        let gone = closed_port();
+        for virtual_only in [true, false] {
+            let (w, dir) = fake_world(virtual_only, live);
+            adb_targets(&w, loopback(live), loopback(gone));
+            let adb = w.svc.tools().adb.unwrap();
+            assert_eq!(tools::adb_client_version(&adb), Some(41));
+            w.adb(&[line("emulator-5554", "device", None)]);
+            let ran = identity_call(&w, "emulator-5554").is_some();
+            let calls: Vec<String> = fake_calls(dir.path())
+                .into_iter()
+                .map(|(_, args)| args[..args.len().min(2)].join(" "))
+                .collect();
+            if virtual_only {
+                assert!(!ran);
+                assert_eq!(calls, ["version"], "only the client's version read");
+            } else {
+                assert!(ran);
+                assert_eq!(calls, ["version", "-s emulator-5554"]);
+            }
+        }
+    }
+
+    fn identity_call(w: &World, serial: &str) -> Option<ToolOutput> {
+        let adb = w.svc.tools().adb.unwrap();
+        let args = ["-s", serial, "shell", tools::IDENTITY].map(OsStr::new);
+        w.svc.call(Tool::Adb, &adb, &args, ADB_SHELL_BOUND)
+    }
+
+    fn devicectl_call(w: &World, dir: &Path) -> Option<ToolOutput> {
+        let xcrun = w.svc.tools().xcrun.unwrap();
+        let out = dir.join("devicectl.json");
+        let args = [
+            OsStr::new("devicectl"),
+            OsStr::new("list"),
+            OsStr::new("devices"),
+            OsStr::new("--json-output"),
+            out.as_os_str(),
+        ];
+        w.svc.call(Tool::Xcrun, &xcrun, &args, DEVICECTL_LIST_BOUND)
+    }
+
+    /// P8 H0a-5: the guarded wrapper itself, with unfiltered lines, working fakes and a
+    /// responding server. On: allowlisted IDENTITY for a USB-marked `emulator-5556` and a phone,
+    /// and a legal devicectl call, launch nothing at all. Off: the same requests reach the fakes.
+    #[test]
+    fn virtual_only_wrapper_launches_nothing_for_physical_requests() {
+        let port = fake_adb_server();
+        let lines = [
+            line("emulator-5556", "device", Some("1-2")),
+            line("SERIAL0001", "device", Some("1-1")),
+        ];
+        let (on, on_dir) = fake_world(true, port);
+        on.adb(&lines);
+        assert!(identity_call(&on, "emulator-5556").is_none());
+        assert!(identity_call(&on, "SERIAL0001").is_none());
+        assert!(devicectl_call(&on, on_dir.path()).is_none());
+        assert_eq!(fake_calls(on_dir.path()), vec![]);
+
+        let (off, off_dir) = fake_world(false, port);
+        off.adb(&lines);
+        assert!(identity_call(&off, "emulator-5556").is_some());
+        assert!(identity_call(&off, "SERIAL0001").is_some());
+        assert!(devicectl_call(&off, off_dir.path()).is_some());
+        let reached: Vec<(String, String)> = fake_calls(off_dir.path())
+            .into_iter()
+            .filter(|(_, args)| args[0] != "version")
+            .map(|(tool, args)| (tool, args[..2].join(" ")))
+            .collect();
+        assert_eq!(
+            reached,
+            [
+                ("adb".to_owned(), "-s emulator-5556".to_owned()),
+                ("adb".to_owned(), "-s SERIAL0001".to_owned()),
+                ("xcrun".to_owned(), "devicectl list".to_owned()),
+            ]
+        );
+    }
+
+    /// P8 H0a-5: a serial virtual in one listing and USB-marked in the next is read only while
+    /// it was virtual.
+    #[test]
+    fn virtual_only_follows_the_last_listing() {
+        let port = fake_adb_server();
+        let (w, dir) = fake_world(true, port);
+        let identities = || {
+            fake_calls(dir.path())
+                .iter()
+                .filter(|(_, args)| args.get(..2) == Some(&["-s".into(), "emulator-5554".into()]))
+                .count()
+        };
+        w.adb(&[line("emulator-5554", "device", None)]);
+        assert!(identity_call(&w, "emulator-5554").is_some());
+        assert_eq!(identities(), 1);
+        w.adb(&[line("emulator-5554", "device", Some("1-1"))]);
+        assert!(identity_call(&w, "emulator-5554").is_none());
+        assert_eq!(identities(), 1);
+    }
+
+    /// P8 H0a-2: virtual-only with no adb server listening: no adb command at all (an adb
+    /// client would start one). Off, the same call runs (and its client may start a server).
+    #[test]
+    fn virtual_only_runs_no_adb_without_a_server() {
+        let port = closed_port();
+        let devices_l = |w: &World| {
+            let adb = w.svc.tools().adb.unwrap();
+            let args = ["devices", "-l"].map(OsStr::new);
+            w.svc.call(Tool::Adb, &adb, &args, ADB_DEVICES_BOUND)
+        };
+        let (on, on_dir) = fake_world(true, port);
+        on.adb(&[line("emulator-5554", "device", None)]);
+        assert!(devices_l(&on).is_none());
+        assert!(identity_call(&on, "emulator-5554").is_none());
+        assert!(!on.svc.adb_server_listening());
+        assert_eq!(fake_calls(on_dir.path()), vec![]);
+
+        let (off, off_dir) = fake_world(false, port);
+        assert!(devices_l(&off).is_some());
+        let calls: Vec<String> = fake_calls(off_dir.path())
+            .into_iter()
+            .map(|(_, args)| args.join(" "))
+            .collect();
+        assert_eq!(calls, ["version", "devices -l"]);
+    }
+
+    /// P8 H0a: under virtual-only, `ideviceinfo` never spawns, even for a registered, wired,
+    /// paired iPhone whose pair record exists (the case that calls it once with the flag off).
+    #[test]
+    fn virtual_only_never_runs_ideviceinfo() {
+        let (dir, tool) = fake_ideviceinfo();
+        let w = world_mode(
+            Store::open_in_memory().unwrap(),
+            ToolPaths {
+                ideviceinfo: Some(tool),
+                ..ToolPaths::default()
+            },
+            true,
+        );
+        let lockdown = tempfile::tempdir().unwrap();
+        let udid = "00008101-000A00000000001A";
+        w.svc.apply_ios(
+            Ok(vec![iphone(udid, TransportKind::Wired, true, true)]),
+            Ok(Vec::new()),
+            w.now(),
+        );
+        std::fs::write(lockdown.path().join(format!("{udid}.plist")), b"").unwrap();
+        w.svc.add(udid, Some("phone"), true).unwrap();
+        let r = ResourceId(format!("device:ios:{udid}"));
+        assert!(w.svc.ios_battery_in(&r, lockdown.path()).is_none());
+        assert_eq!(ideviceinfo_calls(dir.path()), 0);
     }
 }

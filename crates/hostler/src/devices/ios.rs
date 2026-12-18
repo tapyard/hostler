@@ -8,6 +8,9 @@ use serde::Deserialize;
 use crate::contract::claims::ResourceId;
 use crate::contract::devices::{AppState, Reading, Telemetry, TransportKind};
 
+/// The manufacturer of every iOS device, physical or simulated (P8a H1c): nothing is read.
+pub const MANUFACTURER: &str = "Apple";
+
 /// A physical iPhone, as `xcrun devicectl list devices --json-output` reports it. Its identity is
 /// the hardware UDID, never the CoreDevice `identifier` (D2).
 #[derive(Clone, Debug, PartialEq, Eq)]

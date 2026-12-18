@@ -46,13 +46,7 @@ impl Home {
 
     fn hostler(&self) -> Command {
         let mut c = Command::new(BIN);
-        // A ledger that does not exist: this machine's real rn-looky work must not block tests.
-        // Services started by these processes inherit it.
         c.env("HOSTLER_HOME", &self.home)
-            .env(
-                "HOSTLER_LOOKY_LEDGER",
-                self.home.join("no-looky-ledger.json"),
-            )
             .env_remove("HOSTLER_HEAVY_TOKEN")
             .env_remove("HOSTLER_HEAVY_MAX_WAIT")
             .env_remove("HOSTLER_TEST_CONTRACT_VERSION")
@@ -109,8 +103,8 @@ impl Home {
             .unwrap();
         let paths = self.paths();
         runtime.block_on(async {
-            // Never auto-start from this process: a service started here would lack the
-            // per-test ledger override. `service start` does it with the test's environment.
+            // Never auto-start from this process: `service start` does it with the test's
+            // environment.
             let mut client = match Client::connect(&paths).await {
                 Ok(client) => client,
                 Err(_) => {

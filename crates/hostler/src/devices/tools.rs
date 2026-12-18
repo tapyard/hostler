@@ -78,10 +78,11 @@ fn exe(name: &str) -> String {
 // The `adb shell` scripts: the only shell input hostler ever sends (P-12). Task 3 parses their
 // output; `scripts_are_read_only` checks every command in them.
 
-/// Seven `getprop` lines, in this order: serial, model, release, SDK, AVD name, two qemu flags.
+/// Eight `getprop` lines, in this order: serial, model, release, SDK, AVD name, two qemu flags,
+/// manufacturer (P8a H1c). The manufacturer comes last, so a 7-line answer still parses.
 pub const IDENTITY: &str = "getprop ro.serialno; getprop ro.product.model; \
 getprop ro.build.version.release; getprop ro.build.version.sdk; getprop ro.boot.qemu.avd_name; \
-getprop ro.kernel.qemu; getprop ro.boot.qemu";
+getprop ro.kernel.qemu; getprop ro.boot.qemu; getprop ro.product.manufacturer";
 /// Battery, the connected-network agents, and the first `mWifiInfo SSID:` line (`.` stands for
 /// the space, so the pattern needs no quoting).
 pub const TELEMETRY: &str = "dumpsys battery; dumpsys connectivity | grep NetworkAgentInfo{; \
@@ -124,9 +125,7 @@ impl Arg {
         match self {
             Arg::Lit(lit) => s == *lit,
             Arg::Serial => word(s, "._:-"),
-            Arg::EmulatorSerial => s
-                .strip_prefix("emulator-")
-                .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())),
+            Arg::EmulatorSerial => is_emulator_serial(s),
             Arg::Udid => {
                 (20..=64).contains(&s.len())
                     && s.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
@@ -142,6 +141,13 @@ impl Arg {
             Arg::Script(scripts) => scripts.contains(&s),
         }
     }
+}
+
+/// `emulator-<n>`: `emulator-` then one or more ASCII digits, nothing else (no `:<port>`, no
+/// other suffix). The `EmulatorSerial` rule, shared with virtual-only discovery (P8 H0a).
+pub fn is_emulator_serial(s: &str) -> bool {
+    s.strip_prefix("emulator-")
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// ASCII letters and digits plus `extra`; never empty, never a flag (a leading `-`).
@@ -585,7 +591,7 @@ fn node_places(
     dirs.into_iter().map(|d| d.join(exe("node"))).collect()
 }
 
-const AGENT_DEVICE_FIX: &str = "install it globally (npm i -g agent-device@0.21.36), or point at \
+const AGENT_DEVICE_FIX: &str = "install it globally (npm i -g agent-device@0.21.46), or point at \
 a project's copy: hostler devices tools --agent-device \
 <checkout>/node_modules/agent-device/bin/agent-device.mjs";
 
@@ -1758,6 +1764,7 @@ mod tests {
                 "getprop ro.boot.qemu.avd_name",
                 "getprop ro.kernel.qemu",
                 "getprop ro.boot.qemu",
+                "getprop ro.product.manufacturer",
             ]
         );
         assert!(SNAPSHOT.starts_with("date +%s; date +%z; getprop persist.sys.timezone; "));

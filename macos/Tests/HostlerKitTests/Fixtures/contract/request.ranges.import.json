@@ -1,0 +1,57 @@
+{
+  "id": 96,
+  "method": "ranges.import",
+  "params": {
+    "manifest": {
+      "bindings": [
+        {
+          "path": "/work/app",
+          "ranges": [
+            {
+              "pool": "stage-phones",
+              "range": "stage-phones",
+              "slots": [
+                {
+                  "last": "+15550000099",
+                  "slot": "block",
+                  "value": "+15550000000"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "burn": [
+        {
+          "from": "12100",
+          "pool": "ports",
+          "to": "12163"
+        }
+      ],
+      "pools": [
+        {
+          "from": "12100",
+          "kind": "ports",
+          "name": "ports",
+          "reserved": [],
+          "size": null,
+          "to": "12999"
+        },
+        {
+          "from": "+15550000000",
+          "kind": "block",
+          "name": "stage-phones",
+          "reserved": [
+            {
+              "from": "+15550009900",
+              "to": "+15550009999"
+            }
+          ],
+          "size": 100,
+          "to": "+15550009999"
+        }
+      ]
+    },
+    "person": true
+  }
+}

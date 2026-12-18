@@ -35,14 +35,18 @@ take. `hostler guide init` is the whole flow.
 ## The work
 
 ```sh
-hostler run --heavy -- ./gradlew assembleRelease
-hostler run --device pixel-9 -- ./gradlew connectedAndroidTest
+hostler run --heavy=gradle -- ./gradlew assembleRelease
+hostler run --heavy=gradle --device pixel-9-emu -- ./gradlew connectedAndroidTest
 hostler run --secret API_KEY -- ./deploy
 hostler run --screen -- ./drive-the-gui
 ```
 
 - **A heavy build** runs alone on the machine: wrap native builds, dependency installs and
-  `pod install`, never tests or linters. `hostler guide heavy`.
+  `pod install`, never tests or linters. **The exception is Gradle**: every Gradle command, a
+  connected test included, runs under `--heavy=gradle`, because all of them share the Gradle
+  daemon and caches. `hostler guide heavy`.
+- **A range** is a checkout's own value from a machine-wide pool: Metro ports, a number block.
+  `hostler ranges` reads them; `hostler guide ranges`.
 - **A device** is a phone, an emulator or a simulator, held for the command. `hostler guide
   devices`.
 - **A secret** is injected by name, never on the command line. A missing one is requested from a
@@ -52,7 +56,7 @@ hostler run --screen -- ./drive-the-gui
 - **A test account** is a project's shared login, its fields in the environment and masked like
   secrets: `hostler run --account qa-user -- ./login-test`. `hostler guide accounts`.
 
-A hold keeps a resource across commands — `hostler hold screen`, `hostler hold device pixel-9`,
+A hold keeps a resource across commands — `hostler hold screen`, `hostler hold device pixel-9-emu`,
 `hostler hold account qa-user` — and `hostler release <id>` gives it back. Waiting is bounded by
 `--max-wait`; `--no-wait` answers at once. `hostler guide holds` covers waiting, takeover, the
 exit codes and workspaces.
@@ -78,6 +82,7 @@ and Codex's rule file.
 | `hostler guide heavy` | the machine-wide heavy queue |
 | `hostler guide secrets` | secrets, masking, and the person-only commands |
 | `hostler guide holds` | holds, leases, waiting, takeover, workspaces |
+| `hostler guide ranges` | per-checkout Metro ports and number blocks, import and undo |
 | `hostler guide devices` | phones, emulators and simulators |
 | `hostler guide screen` | this machine's desktop session |
 | `hostler guide machines` | the person's other computers: load, disks, power |

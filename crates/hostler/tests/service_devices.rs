@@ -65,7 +65,14 @@ fn start(home: &Home, tools: &FakeTools, extra: &[(&str, &str)]) {
 }
 
 fn list(home: &Home, all: bool) -> DevicesSnapshot {
-    serde_json::from_value(home.call(Request::DevicesList { all }).unwrap()).unwrap()
+    serde_json::from_value(
+        home.call(Request::DevicesList {
+            all,
+            workspace_id: None,
+        })
+        .unwrap(),
+    )
+    .unwrap()
 }
 
 /// Polls `devices.list --all` until `done` holds, at most 20 s.
@@ -238,7 +245,10 @@ fn hung_adb_never_delays_claims() {
         }),
         Request::StatusOverview,
         Request::ClaimsSnapshot,
-        Request::DevicesList { all: true },
+        Request::DevicesList {
+            all: true,
+            workspace_id: None,
+        },
     ] {
         // The best of three: the machine may be busy, the call must not wait on adb.
         let best = (0..3).map(|_| timed(&home, request.clone())).min().unwrap();

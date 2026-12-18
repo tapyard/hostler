@@ -5,6 +5,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use super::Store;
 use crate::contract::projects::ProjectDecl;
+use crate::contract::ranges::RangeAllocation;
 use crate::contract::secrets::ProjectInfo;
 
 /// A checkout as the store records it; claims belong to workspaces.
@@ -290,6 +291,157 @@ impl Store {
         Ok((row, resolution))
     }
 
+    /// Whether `id` was forgotten (P8a, P-20): a forgotten id never names a workspace again.
+    pub fn is_forgotten(&self, id: &str) -> anyhow::Result<bool> {
+        is_forgotten(&self.conn, id)
+    }
+
+    /// The project registered at `common_dir` for `workspace.lookup`, which writes nothing: `None`
+    /// when no project is there, or when the directory there is another one than the project
+    /// recorded (L21: `resolve_project` would move that project away). An unknown identity, on
+    /// either side, lets the path decide, as `resolve_project` does.
+    pub fn project_for_lookup(
+        &self,
+        common_dir: &str,
+        identity_now: Option<&str>,
+    ) -> anyhow::Result<Option<ProjectInfo>> {
+        let Some(project) = self.project_by_dir(common_dir)? else {
+            return Ok(None);
+        };
+        let stored = project_identity(&self.conn, &project.id)?;
+        Ok(match (stored.as_deref(), identity_now) {
+            (Some(stored), Some(now)) if !same_dir_identity(stored, now) => None,
+            _ => Some(project),
+        })
+    }
+
+    /// The directory identity recorded for a project (L21), `None` when none is: a new row, or
+    /// one re-pointed by a moved checkout's id and not resolved at its new place since. A
+    /// destructive prune needs it (H2-2-2).
+    pub fn project_dir_identity(&self, project_id: &str) -> anyhow::Result<Option<String>> {
+        project_identity(&self.conn, project_id)
+    }
+
+    /// The workspaces recorded under `project_id`, by path then id (`workspace.prune`).
+    pub fn workspaces_of_project(&self, project_id: &str) -> anyhow::Result<Vec<WorkspaceRow>> {
+        let mut stmt = self.conn.prepare(&format!(
+            "{WORKSPACE_COLUMNS} WHERE project_id = ?1 ORDER BY path, id"
+        ))?;
+        let mut rows = stmt.query([project_id])?;
+        let mut workspaces = Vec::new();
+        while let Some(row) = rows.next()? {
+            workspaces.push(workspace_from_row(row)?);
+        }
+        Ok(workspaces)
+    }
+
+    /// `workspace.forget`'s store step (P8a, plan "Design / Workspaces"): ONE immediate
+    /// transaction that, in order,
+    /// 1. re-reads the row by id and checks its path, git dir and project against what the caller
+    ///    read (`Changed` otherwise, or when the id was forgotten meanwhile);
+    /// 2. refuses (`Live`) while the workspace has a claim or a waiting request other than the
+    ///    reservations listed in `drop_reservations`;
+    /// 3. moves those reservations to history (`released`, detail `workspace forgotten`);
+    /// 4. releases its ranges (H1b's `store::ranges::release_workspace_ranges`: ports retired,
+    ///    blocks freed), while the workspace row is still there for its read;
+    /// 5. runs `final_check` with the row and the released allocations, as late as possible and
+    ///    with the row still registered: the caller's last filesystem probe, its session and
+    ///    freshness checks and its answer budget (H2-3, H2-8). `Some(refusal)` rolls everything
+    ///    back and answers it;
+    /// 6. records the id in `forgotten_workspaces` and deletes the workspace row. History rows
+    ///    keep the workspace's path, so history stays.
+    ///
+    /// With `dry_run` it answers what it would do and changes nothing (the transaction is rolled
+    /// back).
+    pub fn forget_workspace(
+        &self,
+        c: &ForgetCommit<'_>,
+        final_check: &ForgetFinalCheck<'_>,
+    ) -> anyhow::Result<ForgetStored> {
+        let tx = self.immediate_tx()?;
+        let row = {
+            let mut stmt = tx.prepare(&format!("{WORKSPACE_COLUMNS} WHERE id = ?1"))?;
+            let mut rows = stmt.query([c.id])?;
+            match rows.next()? {
+                Some(row) => Some(workspace_from_row(row)?),
+                None => None,
+            }
+        };
+        let Some(row) = row else {
+            return Ok(ForgetStored::Changed);
+        };
+        if row.path != c.path
+            || row.git_dir != c.git_dir
+            || row.project_id != c.project_id
+            || is_forgotten(&tx, c.id)?
+        {
+            return Ok(ForgetStored::Changed);
+        }
+
+        let claims: Vec<(String, String, String)> = {
+            let mut stmt = tx.prepare(
+                "SELECT id, kind, resource FROM claims WHERE workspace_id = ?1 ORDER BY id",
+            )?;
+            stmt.query_map([c.id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .collect::<Result<_, _>>()?
+        };
+        let requests: Vec<String> = {
+            let mut stmt =
+                tx.prepare("SELECT id FROM claim_requests WHERE workspace_id = ?1 ORDER BY id")?;
+            stmt.query_map([c.id], |r| r.get(0))?
+                .collect::<Result<_, _>>()?
+        };
+        let mut live: Vec<String> = claims
+            .iter()
+            .filter(|(id, kind, _)| {
+                !(kind == "reservation" && c.drop_reservations.iter().any(|d| d == id))
+            })
+            .map(|(id, kind, resource)| format!("a {kind} on {resource} (claim {id})"))
+            .collect();
+        live.extend(
+            requests
+                .iter()
+                .map(|id| format!("a waiting request (request {id})")),
+        );
+        if !live.is_empty() {
+            return Ok(ForgetStored::Live(live));
+        }
+
+        let mut dropped = Vec::new();
+        for (id, _, _) in &claims {
+            tx.execute(
+                "INSERT INTO claim_history (id, resource, kind, workspace_path, command, \
+                 granted_at_ms, ended_at_ms, reason, exit_code, detail, resource_id) \
+                 SELECT c.id, c.resource, c.kind, ?1, c.command, c.granted_at_ms, ?2, \
+                 'released', NULL, 'workspace forgotten', c.resource FROM claims c WHERE c.id = ?3",
+                params![row.path, c.now_ms, id],
+            )
+            .context("cannot record a dropped reservation")?;
+            tx.execute("DELETE FROM claims WHERE id = ?1", [id])?;
+            dropped.push(id.clone());
+        }
+        // H1b's ranges call, in this transaction and before the row is deleted (its read joins
+        // the workspace row for the path).
+        let released = super::release_workspace_ranges(&tx, &row.id)?;
+        if let Some(refusal) = final_check(&row, &released)? {
+            return Ok(refusal);
+        }
+        tx.execute(
+            "INSERT INTO forgotten_workspaces (id, at_ms) VALUES (?1, ?2)",
+            params![c.id, c.now_ms],
+        )
+        .context("cannot record the forgotten workspace")?;
+        tx.execute("DELETE FROM workspaces WHERE id = ?1", [c.id])?;
+        if !c.dry_run {
+            tx.commit()?;
+        }
+        Ok(ForgetStored::Forgotten {
+            row,
+            dropped,
+            released,
+        })
+    }
+
     fn project_ids_with_identity(&self, identity: &str) -> anyhow::Result<Vec<String>> {
         let mut stmt = self.conn.prepare(
             "SELECT id FROM projects WHERE dir_identity = ?1 ORDER BY created_at_ms, id",
@@ -299,6 +451,59 @@ impl Store {
             .collect::<Result<Vec<String>, _>>()?;
         Ok(ids)
     }
+}
+
+/// `Store::forget_workspace`'s last check, run inside the transaction with the row and the
+/// allocations it would release; `Some(refusal)` rolls the forget back.
+pub type ForgetFinalCheck<'a> =
+    dyn Fn(&WorkspaceRow, &[RangeAllocation]) -> anyhow::Result<Option<ForgetStored>> + 'a;
+
+/// What `Store::forget_workspace` checks and does.
+#[derive(Clone, Debug)]
+pub struct ForgetCommit<'a> {
+    pub id: &'a str,
+    /// The row's path and git dir as the caller read them before its off-lock checks.
+    pub path: &'a str,
+    pub git_dir: &'a str,
+    /// The project the caller selected the row under (prune's directory-identity check, H2-6).
+    pub project_id: &'a str,
+    /// The reservations (claim ids) the caller drops; any other claim refuses the forget.
+    pub drop_reservations: &'a [String],
+    pub dry_run: bool,
+    pub now_ms: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ForgetStored {
+    /// Done (or, with `dry_run`, what would be done).
+    Forgotten {
+        row: WorkspaceRow,
+        /// The claim ids of the dropped reservations.
+        dropped: Vec<String>,
+        released: Vec<RangeAllocation>,
+    },
+    /// The row is gone, was forgotten, or its path, git dir or project changed since the caller
+    /// read it.
+    Changed,
+    /// The final check: an agent's path is no longer known to be gone.
+    NotGone,
+    /// The final check: the answer would take more than the caller's budget (bytes).
+    TooLarge(usize),
+    /// The final check: the caller's deadline passed (a prune's, HR-10).
+    TooLate,
+    /// Claims or waiting requests the caller did not list (a last-resort text: the claims engine
+    /// names its live items with their displays before it gets here), or the live items the
+    /// final check found.
+    Live(Vec<String>),
+}
+
+fn is_forgotten(conn: &Connection, id: &str) -> anyhow::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM forgotten_workspaces WHERE id = ?1)",
+        [id],
+        |row| row.get(0),
+    )
+    .context("cannot read the forgotten workspaces")
 }
 
 /// `Connection` behind the current transaction; reads see its uncommitted writes.

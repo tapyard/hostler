@@ -1,0 +1,10 @@
+{
+  "code": "range_conflict",
+  "details": {
+    "problems": [
+      "metro: slots changed"
+    ]
+  },
+  "message": "the slots of range metro changed in hostler.toml; this workspace keeps its values until they are reassigned (an agent runs it only with the operator's explicit permission)",
+  "recovery": "hostler ranges reassign metro"
+}

@@ -280,10 +280,6 @@ mod changes {
         fn hostler(&self) -> Command {
             let mut c = Command::new(BIN);
             c.env("HOSTLER_HOME", &self.home)
-                .env(
-                    "HOSTLER_LOOKY_LEDGER",
-                    self.home.join("no-looky-ledger.json"),
-                )
                 .env_remove("HOSTLER_TEST_CONTRACT_VERSION")
                 .env_remove("HOSTLER_TEST_EXIT_AFTER_COMMIT")
                 // L58: a service this command starts stops when this test process is gone.
@@ -931,7 +927,10 @@ mod changes {
         use hostler::service::lifecycle::{AutoPurpose, StopRefusal};
 
         let home = Arc::new(Home::new());
-        let mut newer = service_speaking(&home, "9");
+        let mut newer = service_speaking(
+            &home,
+            &(hostler::contract::CONTRACT_VERSION + 1).to_string(),
+        );
         let fake = Arc::new(FakeRegistrar::new(home.clone()));
         let paths = home.default_paths();
         for state in [

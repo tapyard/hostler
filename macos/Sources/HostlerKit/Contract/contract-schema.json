@@ -1274,6 +1274,12 @@
             "null"
           ]
         },
+        "endpoints": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "first_seen_ms": {
           "format": "int64",
           "type": "integer"
@@ -1287,6 +1293,12 @@
         "last_seen_ms": {
           "format": "int64",
           "type": "integer"
+        },
+        "manufacturer": {
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "model": {
           "type": "string"
@@ -1333,6 +1345,16 @@
         "shutting_down": {
           "type": "boolean"
         },
+        "standing": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WorkspaceStanding"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "telemetry": {
           "anyOf": [
             {
@@ -1367,7 +1389,8 @@
         "sessions",
         "checking_sessions",
         "first_seen_ms",
-        "last_seen_ms"
+        "last_seen_ms",
+        "endpoints"
       ],
       "type": "object"
     },
@@ -1679,6 +1702,18 @@
         },
         {
           "const": "power_failed",
+          "type": "string"
+        },
+        {
+          "const": "range_pool_missing",
+          "type": "string"
+        },
+        {
+          "const": "range_exhausted",
+          "type": "string"
+        },
+        {
+          "const": "range_conflict",
           "type": "string"
         }
       ]
@@ -3977,6 +4012,560 @@
       ],
       "type": "object"
     },
+    "RangeAllocation": {
+      "properties": {
+        "allocated_at_ms": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "generation": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "import_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pool": {
+          "type": "string"
+        },
+        "range": {
+          "type": "string"
+        },
+        "slots": {
+          "items": {
+            "$ref": "#/$defs/RangeSlotValue"
+          },
+          "type": "array"
+        },
+        "workspace_id": {
+          "type": "string"
+        },
+        "workspace_path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "workspace_id",
+        "workspace_path",
+        "range",
+        "pool",
+        "slots",
+        "generation",
+        "allocated_at_ms"
+      ],
+      "type": "object"
+    },
+    "RangeBurnRun": {
+      "properties": {
+        "from": {
+          "type": "string"
+        },
+        "pool": {
+          "type": "string"
+        },
+        "to": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "pool",
+        "from",
+        "to"
+      ],
+      "type": "object"
+    },
+    "RangeDecl": {
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "pool": {
+          "type": "string"
+        },
+        "slots": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "name",
+        "pool",
+        "slots"
+      ],
+      "type": "object"
+    },
+    "RangeDefinedBy": {
+      "enum": [
+        "person",
+        "import"
+      ],
+      "type": "string"
+    },
+    "RangeImportBinding": {
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "ranges": {
+          "items": {
+            "$ref": "#/$defs/RangeImportValues"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "path",
+        "ranges"
+      ],
+      "type": "object"
+    },
+    "RangeImportManifest": {
+      "properties": {
+        "bindings": {
+          "items": {
+            "$ref": "#/$defs/RangeImportBinding"
+          },
+          "type": "array"
+        },
+        "burn": {
+          "items": {
+            "$ref": "#/$defs/RangeBurnRun"
+          },
+          "type": "array"
+        },
+        "pools": {
+          "items": {
+            "$ref": "#/$defs/RangePoolDefinition"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "pools",
+        "burn",
+        "bindings"
+      ],
+      "type": "object"
+    },
+    "RangeImportRecord": {
+      "properties": {
+        "allocations": {
+          "items": {
+            "$ref": "#/$defs/RangeAllocation"
+          },
+          "type": "array"
+        },
+        "already_imported": {
+          "type": "boolean"
+        },
+        "at_ms": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "burned": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "id": {
+          "type": "string"
+        },
+        "manifest_sha256": {
+          "type": "string"
+        },
+        "pools": {
+          "items": {
+            "$ref": "#/$defs/RangePoolDefinition"
+          },
+          "type": "array"
+        },
+        "undone_at_ms": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "warnings": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "manifest_sha256",
+        "at_ms",
+        "already_imported",
+        "pools",
+        "allocations",
+        "burned",
+        "warnings"
+      ],
+      "type": "object"
+    },
+    "RangeImportValues": {
+      "properties": {
+        "pool": {
+          "type": "string"
+        },
+        "range": {
+          "type": "string"
+        },
+        "slots": {
+          "items": {
+            "$ref": "#/$defs/RangeSlotValue"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "range",
+        "pool",
+        "slots"
+      ],
+      "type": "object"
+    },
+    "RangePool": {
+      "properties": {
+        "defined_by": {
+          "$ref": "#/$defs/RangeDefinedBy"
+        },
+        "definition": {
+          "$ref": "#/$defs/RangePoolDefinition"
+        },
+        "high_water": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "import_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "definition",
+        "defined_by"
+      ],
+      "type": "object"
+    },
+    "RangePoolDefine": {
+      "properties": {
+        "definition": {
+          "$ref": "#/$defs/RangePoolDefinition"
+        },
+        "evict": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "person": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "definition",
+        "evict",
+        "person"
+      ],
+      "type": "object"
+    },
+    "RangePoolDefinition": {
+      "properties": {
+        "from": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/RangePoolKind"
+        },
+        "name": {
+          "type": "string"
+        },
+        "reserved": {
+          "items": {
+            "$ref": "#/$defs/RangeRun"
+          },
+          "type": "array"
+        },
+        "size": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "to": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "kind",
+        "from",
+        "to",
+        "reserved"
+      ],
+      "type": "object"
+    },
+    "RangePoolKind": {
+      "oneOf": [
+        {
+          "const": "ports",
+          "type": "string"
+        },
+        {
+          "const": "block",
+          "type": "string"
+        }
+      ]
+    },
+    "RangePoolOutcome": {
+      "properties": {
+        "evicted": {
+          "items": {
+            "$ref": "#/$defs/RangeAllocation"
+          },
+          "type": "array"
+        },
+        "pool": {
+          "$ref": "#/$defs/RangePool"
+        },
+        "warnings": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "pool",
+        "evicted",
+        "warnings"
+      ],
+      "type": "object"
+    },
+    "RangePoolSet": {
+      "properties": {
+        "evict": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "from": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "person": {
+          "type": "boolean"
+        },
+        "to": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "from",
+        "to",
+        "evict",
+        "person"
+      ],
+      "type": "object"
+    },
+    "RangeReassignOutcome": {
+      "properties": {
+        "allocation": {
+          "$ref": "#/$defs/RangeAllocation"
+        },
+        "retired": {
+          "items": {
+            "$ref": "#/$defs/RangeSlotValue"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "allocation",
+        "retired"
+      ],
+      "type": "object"
+    },
+    "RangeRun": {
+      "properties": {
+        "from": {
+          "type": "string"
+        },
+        "to": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "from",
+        "to"
+      ],
+      "type": "object"
+    },
+    "RangeSlotValue": {
+      "properties": {
+        "last": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "slot": {
+          "type": "string"
+        },
+        "value": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "slot",
+        "value"
+      ],
+      "type": "object"
+    },
+    "RangesEnsure": {
+      "properties": {
+        "declared": {
+          "items": {
+            "$ref": "#/$defs/RangeDecl"
+          },
+          "type": "array"
+        },
+        "path": {
+          "type": "string"
+        },
+        "workspace_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "workspace_id",
+        "path",
+        "declared"
+      ],
+      "type": "object"
+    },
+    "RangesImport": {
+      "properties": {
+        "manifest": {
+          "$ref": "#/$defs/RangeImportManifest"
+        },
+        "person": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "manifest",
+        "person"
+      ],
+      "type": "object"
+    },
+    "RangesImportUndo": {
+      "properties": {
+        "import_id": {
+          "type": "string"
+        },
+        "person": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "import_id",
+        "person"
+      ],
+      "type": "object"
+    },
+    "RangesReassign": {
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "range": {
+          "$ref": "#/$defs/RangeDecl"
+        },
+        "workspace_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "workspace_id",
+        "path",
+        "range"
+      ],
+      "type": "object"
+    },
+    "RangesShow": {
+      "properties": {
+        "declared": {
+          "items": {
+            "$ref": "#/$defs/RangeDecl"
+          },
+          "type": "array"
+        },
+        "workspace_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "declared"
+      ],
+      "type": "object"
+    },
+    "RangesView": {
+      "properties": {
+        "allocations": {
+          "items": {
+            "$ref": "#/$defs/RangeAllocation"
+          },
+          "type": "array"
+        },
+        "missing": {
+          "items": {
+            "$ref": "#/$defs/RangeDecl"
+          },
+          "type": "array"
+        },
+        "pools": {
+          "items": {
+            "$ref": "#/$defs/RangePool"
+          },
+          "type": "array"
+        },
+        "workspace_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "allocations",
+        "missing",
+        "pools"
+      ],
+      "type": "object"
+    },
     "RawCommand": {
       "title": "RawCommand",
       "type": "string"
@@ -5131,6 +5720,12 @@
               "properties": {
                 "all": {
                   "type": "boolean"
+                },
+                "workspace_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
                 }
               },
               "required": [
@@ -5158,6 +5753,12 @@
                 },
                 "fresh_sessions": {
                   "type": "boolean"
+                },
+                "workspace_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
                 }
               },
               "required": [
@@ -5848,6 +6449,178 @@
             },
             "params": {
               "$ref": "#/$defs/UpdateCheckRequest"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "workspace.lookup",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/WorkspaceLookupQuery"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "workspace.forget",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/WorkspaceForget"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "workspace.prune",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/WorkspacePrune"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "ranges.show",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/RangesShow"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "ranges.ensure",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/RangesEnsure"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "ranges.list",
+              "type": "string"
+            }
+          },
+          "required": [
+            "method"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "ranges.reassign",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/RangesReassign"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "ranges.pool_define",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/RangePoolDefine"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "ranges.pool_set",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/RangePoolSet"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "ranges.import",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/RangesImport"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "ranges.import_undo",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/RangesImportUndo"
             }
           },
           "required": [
@@ -6721,6 +7494,85 @@
       ],
       "type": "object"
     },
+    "StandingClaim": {
+      "properties": {
+        "claim_id": {
+          "type": "string"
+        },
+        "holder_pid": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "kind": {
+          "$ref": "#/$defs/ClaimKind"
+        },
+        "since_ms": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "workspace_id": {
+          "type": "string"
+        },
+        "workspace_path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "claim_id",
+        "kind",
+        "workspace_id",
+        "workspace_path",
+        "since_ms"
+      ],
+      "type": "object"
+    },
+    "StandingState": {
+      "oneOf": [
+        {
+          "const": "free",
+          "type": "string"
+        },
+        {
+          "const": "mine",
+          "type": "string"
+        },
+        {
+          "const": "foreign",
+          "type": "string"
+        },
+        {
+          "const": "checking",
+          "type": "string"
+        },
+        {
+          "const": "unknown",
+          "type": "string"
+        },
+        {
+          "const": "taking_over",
+          "type": "string"
+        }
+      ]
+    },
+    "StandingWorkspace": {
+      "properties": {
+        "workspace_id": {
+          "type": "string"
+        },
+        "workspace_path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "workspace_id",
+        "workspace_path"
+      ],
+      "type": "object"
+    },
     "StopEvidence": {
       "oneOf": [
         {
@@ -7060,6 +7912,9 @@
             "null"
           ]
         },
+        "virtual_only": {
+          "type": "boolean"
+        },
         "xcrun": {
           "type": "boolean"
         }
@@ -7069,7 +7924,8 @@
         "xcrun",
         "agent_device_in_use",
         "sessions_known",
-        "problems"
+        "problems",
+        "virtual_only"
       ],
       "type": "object"
     },
@@ -7277,6 +8133,58 @@
       ],
       "type": "string"
     },
+    "WorkspaceForget": {
+      "properties": {
+        "drop_reservations": {
+          "type": "boolean"
+        },
+        "expect_id": {
+          "type": "string"
+        },
+        "person": {
+          "type": "boolean"
+        },
+        "target": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "target",
+        "expect_id",
+        "drop_reservations",
+        "person"
+      ],
+      "type": "object"
+    },
+    "WorkspaceForgotten": {
+      "properties": {
+        "dropped_reservations": {
+          "items": {
+            "$ref": "#/$defs/ResourceId"
+          },
+          "type": "array"
+        },
+        "path": {
+          "type": "string"
+        },
+        "released": {
+          "items": {
+            "$ref": "#/$defs/RangeAllocation"
+          },
+          "type": "array"
+        },
+        "workspace_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "workspace_id",
+        "path",
+        "dropped_reservations",
+        "released"
+      ],
+      "type": "object"
+    },
     "WorkspaceInfo": {
       "properties": {
         "id": {
@@ -7315,6 +8223,81 @@
       ],
       "type": "object"
     },
+    "WorkspaceListItem": {
+      "properties": {
+        "allocations": {
+          "items": {
+            "$ref": "#/$defs/RangeAllocation"
+          },
+          "type": "array"
+        },
+        "id": {
+          "type": "string"
+        },
+        "last_seen_ms": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "note": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "outcome": {
+          "$ref": "#/$defs/WorkspaceOutcome"
+        },
+        "path": {
+          "type": "string"
+        },
+        "project_id": {
+          "type": "string"
+        },
+        "project_repointed": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "project_id",
+        "path",
+        "outcome",
+        "project_repointed",
+        "last_seen_ms",
+        "allocations"
+      ],
+      "type": "object"
+    },
+    "WorkspaceLookup": {
+      "properties": {
+        "workspace": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WorkspaceInfo"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "WorkspaceLookupQuery": {
+      "properties": {
+        "project": {
+          "$ref": "#/$defs/ProjectRef"
+        },
+        "root": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "project",
+        "root"
+      ],
+      "type": "object"
+    },
     "WorkspaceOutcome": {
       "enum": [
         "registered",
@@ -7323,6 +8306,65 @@
         "reidentified"
       ],
       "type": "string"
+    },
+    "WorkspacePrune": {
+      "properties": {
+        "dry_run": {
+          "type": "boolean"
+        },
+        "project": {
+          "$ref": "#/$defs/ProjectRef"
+        }
+      },
+      "required": [
+        "project",
+        "dry_run"
+      ],
+      "type": "object"
+    },
+    "WorkspacePruneOutcome": {
+      "properties": {
+        "dry_run": {
+          "type": "boolean"
+        },
+        "forgotten": {
+          "items": {
+            "$ref": "#/$defs/WorkspaceForgotten"
+          },
+          "type": "array"
+        },
+        "refused": {
+          "items": {
+            "$ref": "#/$defs/WorkspacePruneRefusal"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "dry_run",
+        "forgotten",
+        "refused"
+      ],
+      "type": "object"
+    },
+    "WorkspacePruneRefusal": {
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "workspace_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "workspace_id",
+        "path",
+        "reason"
+      ],
+      "type": "object"
     },
     "WorkspaceRef": {
       "properties": {
@@ -7364,10 +8406,44 @@
         "root"
       ],
       "type": "object"
+    },
+    "WorkspaceStanding": {
+      "properties": {
+        "claims": {
+          "items": {
+            "$ref": "#/$defs/StandingClaim"
+          },
+          "type": "array"
+        },
+        "reserved_by": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StandingWorkspace"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/StandingState"
+        },
+        "waiting": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "state",
+        "claims",
+        "waiting"
+      ],
+      "type": "object"
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "contract_version": 8,
+  "contract_version": 9,
   "error": {
     "$ref": "#/$defs/HostlerError"
   },
@@ -7724,7 +8800,7 @@
     {
       "answer": {
         "items": {
-          "$ref": "#/$defs/WorkspaceInfo"
+          "$ref": "#/$defs/WorkspaceListItem"
         },
         "type": "array"
       },
@@ -8351,6 +9427,130 @@
       "sensitive_answer": false,
       "sensitive_request": false,
       "timeout_ms": 30000
+    },
+    {
+      "answer": {
+        "$ref": "#/$defs/WorkspaceLookup"
+      },
+      "app": false,
+      "gated": false,
+      "name": "workspace.lookup",
+      "sensitive_answer": false,
+      "sensitive_request": false,
+      "timeout_ms": 5000
+    },
+    {
+      "answer": {
+        "$ref": "#/$defs/WorkspaceForgotten"
+      },
+      "app": false,
+      "gated": false,
+      "name": "workspace.forget",
+      "sensitive_answer": false,
+      "sensitive_request": false,
+      "timeout_ms": 60000
+    },
+    {
+      "answer": {
+        "$ref": "#/$defs/WorkspacePruneOutcome"
+      },
+      "app": false,
+      "gated": false,
+      "name": "workspace.prune",
+      "sensitive_answer": false,
+      "sensitive_request": false,
+      "timeout_ms": 60000
+    },
+    {
+      "answer": {
+        "$ref": "#/$defs/RangesView"
+      },
+      "app": false,
+      "gated": false,
+      "name": "ranges.show",
+      "sensitive_answer": false,
+      "sensitive_request": false,
+      "timeout_ms": 5000
+    },
+    {
+      "answer": {
+        "$ref": "#/$defs/RangesView"
+      },
+      "app": false,
+      "gated": false,
+      "name": "ranges.ensure",
+      "sensitive_answer": false,
+      "sensitive_request": false,
+      "timeout_ms": 60000
+    },
+    {
+      "answer": {
+        "items": {
+          "$ref": "#/$defs/RangeAllocation"
+        },
+        "type": "array"
+      },
+      "app": false,
+      "gated": false,
+      "name": "ranges.list",
+      "sensitive_answer": false,
+      "sensitive_request": false,
+      "timeout_ms": 5000
+    },
+    {
+      "answer": {
+        "$ref": "#/$defs/RangeReassignOutcome"
+      },
+      "app": false,
+      "gated": false,
+      "name": "ranges.reassign",
+      "sensitive_answer": false,
+      "sensitive_request": false,
+      "timeout_ms": 60000
+    },
+    {
+      "answer": {
+        "$ref": "#/$defs/RangePoolOutcome"
+      },
+      "app": false,
+      "gated": false,
+      "name": "ranges.pool_define",
+      "sensitive_answer": false,
+      "sensitive_request": false,
+      "timeout_ms": 60000
+    },
+    {
+      "answer": {
+        "$ref": "#/$defs/RangePoolOutcome"
+      },
+      "app": false,
+      "gated": false,
+      "name": "ranges.pool_set",
+      "sensitive_answer": false,
+      "sensitive_request": false,
+      "timeout_ms": 60000
+    },
+    {
+      "answer": {
+        "$ref": "#/$defs/RangeImportRecord"
+      },
+      "app": false,
+      "gated": false,
+      "name": "ranges.import",
+      "sensitive_answer": false,
+      "sensitive_request": false,
+      "timeout_ms": 60000
+    },
+    {
+      "answer": {
+        "$ref": "#/$defs/RangeImportRecord"
+      },
+      "app": false,
+      "gated": false,
+      "name": "ranges.import_undo",
+      "sensitive_answer": false,
+      "sensitive_request": false,
+      "timeout_ms": 60000
     }
   ],
   "request": {

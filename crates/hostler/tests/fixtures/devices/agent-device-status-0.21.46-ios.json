@@ -1,0 +1,47 @@
+{
+  "success": true,
+  "data": {
+    "claims": [
+      {
+        "deviceKey": "local:apple:ios:00000000-0000-4000-8000-00000000000B",
+        "classification": "live",
+        "device": {
+          "id": "00000000-0000-4000-8000-00000000000B",
+          "appleOs": "ios",
+          "kind": "simulator",
+          "target": "mobile",
+          "name": "iPhone Air",
+          "platform": "ios"
+        },
+        "owner": {
+          "session": "p8-f2i",
+          "workspace": "/Users/dev/work/app",
+          "stateDir": "/Users/dev/state/ad/ios-sim",
+          "pid": 55555,
+          "startTime": "posix:1797600000000"
+        }
+      }
+    ],
+    "hiddenStaleClaims": 0,
+    "devices": [
+      {
+        "deviceKey": "local:apple:ios:00000000-0000-4000-8000-00000000000B",
+        "device": {
+          "id": "00000000-0000-4000-8000-00000000000B",
+          "appleOs": "ios",
+          "kind": "simulator",
+          "target": "mobile",
+          "name": "iPhone Air",
+          "platform": "ios"
+        },
+        "acquirable": false,
+        "blockedBy": "live-owner",
+        "owner": {
+          "session": "p8-f2i",
+          "workspace": "/Users/dev/work/app",
+          "stateDir": "/Users/dev/state/ad/ios-sim"
+        }
+      }
+    ]
+  }
+}

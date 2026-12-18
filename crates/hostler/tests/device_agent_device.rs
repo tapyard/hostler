@@ -202,7 +202,7 @@ fn older_daemon_owner_is_reported() {
 // ---- the reader in a real service ----
 
 fn android(tools: &FakeTools, sessions: Value) -> Value {
-    android_with(tools, sessions, "0.21.36", 0)
+    android_with(tools, sessions, "0.21.46", 0)
 }
 
 /// `android`, with agent-device answering `--version` with `version` after `version_delay_ms`.
@@ -261,7 +261,14 @@ fn start_with(
 }
 
 fn list(home: &Home) -> DevicesSnapshot {
-    serde_json::from_value(home.call(Request::DevicesList { all: true }).unwrap()).unwrap()
+    serde_json::from_value(
+        home.call(Request::DevicesList {
+            all: true,
+            workspace_id: None,
+        })
+        .unwrap(),
+    )
+    .unwrap()
 }
 
 fn until(home: &Home, what: &str, done: impl Fn(&DevicesSnapshot) -> bool) -> DevicesSnapshot {
@@ -366,7 +373,7 @@ fn foreign_session_blocks_grants_and_shows_testing_in_progress() {
     assert!(snapshot.tools.agent_device_in_use);
     // The hourly version check runs on its own lane, after the read (P3bT9b-4).
     until(&home, "the version", |s| {
-        s.tools.agent_device.as_deref() == Some("0.21.36")
+        s.tools.agent_device.as_deref() == Some("0.21.46")
     });
     let ws = home.workspace(&home.make_repo("app")).unwrap().id;
     hold_until(&home, &ws, "blocked by the session", blocked_by_session);
@@ -822,7 +829,7 @@ fn old_agent_device_version_warns_and_still_blocks() {
             .tools
             .problems
             .iter()
-            .any(|p| p.contains("agent-device 0.20.1 is older than 0.21.36")),
+            .any(|p| p.contains("agent-device 0.20.1 is older than 0.21.46")),
         "{:?}",
         snapshot.tools.problems
     );
@@ -1236,7 +1243,7 @@ mod cli {
 
     /// `android`'s script with its `{"__status"}` entry left for `expand`.
     fn android_for(status: Value) -> Value {
-        json!({"__android": status, "__version": "0.21.36", "__version_delay_ms": 0})
+        json!({"__android": status, "__version": "0.21.46", "__version_delay_ms": 0})
     }
 
     fn expand(tools: &FakeTools, script: Value) -> Value {
@@ -1393,7 +1400,7 @@ mod cli {
         // directly on `at_ms`.
         let slow = json!({"__status": status(&[]), "__delay_ms": 3500});
         let lab = Lab::new_with(
-            json!({"__android": slow, "__version": "0.21.36", "__version_delay_ms": 3500}),
+            json!({"__android": slow, "__version": "0.21.46", "__version_delay_ms": 3500}),
             false,
             true,
         );
@@ -1513,4 +1520,254 @@ mod cli {
         }
         assert_eq!(status_calls(&lab) - at_end, 1, "exactly one more read");
     }
+}
+
+/// P8a H1c-1: `devices.show { fresh_sessions }` for a workspace computes the standing from the
+/// fresh read it answers with. The session on the device switches from workspace A's to B's
+/// while A's show waits for that read: the answer lists B's session and says `foreign`, never
+/// A's old `mine`.
+///
+/// Debug builds only (H1c-2-3, as `tests/devices_virtual_only.rs`): a release build ignores the
+/// fake-tool hooks, so this test would start a real service that finds the real SDK or Xcode
+/// and reads real phones.
+#[cfg(debug_assertions)]
+#[test]
+fn a_session_switch_during_a_fresh_show_is_the_standing_it_answers() {
+    let home = Home::new();
+    let mut tools = FakeTools::new();
+    tools.adb_server(41);
+    let agent = home.dir.path().join("agent-device");
+    let a = home.make_repo("a");
+    let b = home.make_repo("b");
+    tools.script(android(&tools, status_entry(&tools, &[])));
+    start(&home, &tools, &agent);
+    register(&home);
+    let wa = home.workspace(&a).unwrap();
+    let wb = home.workspace(&b).unwrap();
+    tools.script(android(
+        &tools,
+        status_entry(&tools, &[("s-a", EMULATOR, &wa.path)]),
+    ));
+    let show = |ws: &str| -> Value {
+        home.call(Request::DevicesShow {
+            device: "pixel_9".into(),
+            fresh_sessions: true,
+            workspace_id: Some(ws.into()),
+        })
+        .unwrap()
+    };
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let shown = show(&wa.id);
+        if shown["info"]["sessions"][0]["workspace_id"] == json!(wa.id) {
+            assert_eq!(shown["info"]["standing"]["state"], "mine", "{shown}");
+            break;
+        }
+        assert!(Instant::now() < deadline, "A's session: {shown}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    // The switch: the next read (slowed, so A's show waits for it) lists B's session only.
+    tools.script(android(
+        &tools,
+        json!({"__status": status(&[("s-b", EMULATOR, &wb.path)]), "__delay_ms": 800}),
+    ));
+    let shown = show(&wa.id);
+    assert_eq!(shown["sessions_unknown"], Value::Null, "{shown}");
+    let sessions = shown["info"]["sessions"].as_array().unwrap();
+    assert_eq!(sessions.len(), 1, "{shown}");
+    assert_eq!(sessions[0]["session"], "s-b");
+    assert_eq!(sessions[0]["workspace_id"], json!(wb.id));
+    assert_eq!(shown["info"]["standing"]["state"], "foreign", "{shown}");
+    assert_eq!(shown["info"]["standing"]["claims"], json!([]));
+    // And B sees it as its own.
+    assert_eq!(show(&wb.id)["info"]["standing"]["state"], "mine");
+}
+
+/// P8a H1c-2-2: a session's owner comes from the registry read with the claims, not from the
+/// device service's copy taken when its read began. A's checkout holds a session in its
+/// subfolder `inner`; while A's fresh show waits for a (slowed) read, a nested checkout B is
+/// registered at `inner`. The answer gives the session to B: `foreign` for A, `mine` for B.
+///
+/// Debug builds only, as the test above.
+#[cfg(debug_assertions)]
+#[test]
+fn a_nested_registration_during_a_fresh_read_owns_the_session() {
+    let home = Home::new();
+    let mut tools = FakeTools::new();
+    tools.adb_server(41);
+    let agent = home.dir.path().join("agent-device");
+    let a = home.make_repo("a");
+    tools.script(android(&tools, status_entry(&tools, &[])));
+    start(&home, &tools, &agent);
+    register(&home);
+    let wa = home.workspace(&a).unwrap();
+    let inner = format!("{}/inner", wa.path);
+    std::fs::create_dir_all(&inner).unwrap();
+    tools.script(android(
+        &tools,
+        json!({"__status": status(&[("s-1", EMULATOR, &inner)]), "__delay_ms": 0}),
+    ));
+    let show = |ws: &str, fresh: bool| -> Value {
+        home.call(Request::DevicesShow {
+            device: "pixel_9".into(),
+            fresh_sessions: fresh,
+            workspace_id: Some(ws.into()),
+        })
+        .unwrap()
+    };
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let shown = show(&wa.id, true);
+        if shown["info"]["sessions"][0]["workspace_id"] == json!(wa.id) {
+            assert_eq!(shown["info"]["standing"]["state"], "mine", "{shown}");
+            break;
+        }
+        assert!(Instant::now() < deadline, "A's session: {shown}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    // The same session, read slowly from now on.
+    tools.script(android(
+        &tools,
+        json!({"__status": status(&[("s-1", EMULATOR, &inner)]), "__delay_ms": 1500}),
+    ));
+    let (shown, wb) = std::thread::scope(|scope| {
+        let shown = scope.spawn(|| show(&wa.id, true));
+        std::thread::sleep(Duration::from_millis(400));
+        std::fs::create_dir_all(format!("{inner}/.git")).unwrap();
+        std::fs::write(format!("{inner}/.git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        let wb = home.workspace(std::path::Path::new(&inner)).unwrap();
+        (shown.join().unwrap(), wb)
+    });
+    assert_eq!(shown["info"]["sessions"][0]["session"], "s-1", "{shown}");
+    assert_eq!(
+        shown["info"]["sessions"][0]["workspace_id"],
+        json!(wb.id),
+        "{shown}"
+    );
+    assert_eq!(shown["info"]["standing"]["state"], "foreign", "{shown}");
+    let theirs = show(&wb.id, false);
+    assert_eq!(theirs["info"]["sessions"][0]["workspace_id"], json!(wb.id));
+    assert_eq!(theirs["info"]["standing"]["state"], "mine", "{theirs}");
+}
+
+// ---- HR-3: a live session whose checkout was removed ----
+
+/// `workspace.forget` by id, as a person.
+fn forget(home: &Home, id: &str) -> Result<Value, hostler::contract::HostlerError> {
+    home.call(Request::WorkspaceForget(
+        hostler::contract::claims::WorkspaceForget {
+            target: id.into(),
+            expect_id: id.into(),
+            drop_reservations: false,
+            person: true,
+        },
+    ))
+}
+
+/// Waits for a good read that lists `n` sessions on the AVD.
+fn read_sessions(home: &Home, n: usize) {
+    until(home, "a good read", |s| {
+        s.devices.iter().any(|d| {
+            d.resource.0 == AVD && d.sessions.len() == n && d.sessions.iter().all(|x| !x.kept)
+        })
+    });
+}
+
+/// HR-3: the checkout is removed under a live session, so the session's reported path no
+/// longer canonicalizes. Through the real reader, on the first observation after the removal
+/// and again after a service restart, forget refuses naming the session; once the session
+/// ends, forget goes through.
+#[test]
+fn forget_refuses_a_live_session_whose_checkout_was_removed() {
+    let home = Home::new();
+    let mut tools = FakeTools::new();
+    tools.adb_server(41);
+    let agent = home.dir.path().join("agent-device");
+    tools.script(android(&tools, status_entry(&tools, &[])));
+    start(&home, &tools, &agent);
+    register(&home);
+    let repo = home.make_repo("app");
+    let info = home.workspace(&repo).unwrap();
+    std::fs::remove_dir_all(&repo).unwrap();
+    // First seen after the removal: the reader cannot canonicalize its path.
+    tools.script(android(
+        &tools,
+        status_entry(&tools, &[("s1", EMULATOR, &info.path)]),
+    ));
+    read_sessions(&home, 1);
+    let refused = |home: &Home| {
+        let e = forget(home, &info.id).unwrap_err();
+        assert_eq!(e.code, ErrorCode::ResourceInUse, "{e:?}");
+        let live = e.details["live"].to_string();
+        assert!(
+            live.contains("a session of agent-device on")
+                && live.contains(&format!(
+                    "(reported in {}, which no longer resolves",
+                    info.path
+                )),
+            "{live}"
+        );
+    };
+    refused(&home);
+
+    // Across a restart: the first good read sees it the same way.
+    let out = home.hostler().args(["service", "stop"]).output().unwrap();
+    assert!(out.status.success(), "service stop: {}", stderr(&out));
+    start(&home, &tools, &agent);
+    read_sessions(&home, 1);
+    refused(&home);
+
+    // The session ends: forgotten.
+    tools.script(android(&tools, status_entry(&tools, &[])));
+    read_sessions(&home, 0);
+    let done = forget(&home, &info.id).unwrap();
+    assert_eq!(done["workspace_id"], info.id.as_str());
+}
+
+/// HR2-2: a session reported through a link to the checkout. A good read maps it; the checkout
+/// is removed (the link now dangles) and the service restarts; the next good read cannot
+/// canonicalize it, yet forget still refuses, from the last canonical path the session had.
+#[cfg(unix)]
+#[test]
+fn forget_refuses_a_linked_session_after_its_checkout_is_removed() {
+    let home = Home::new();
+    let mut tools = FakeTools::new();
+    tools.adb_server(41);
+    let agent = home.dir.path().join("agent-device");
+    tools.script(android(&tools, status_entry(&tools, &[])));
+    start(&home, &tools, &agent);
+    register(&home);
+    let repo = home.make_repo("app");
+    let info = home.workspace(&repo).unwrap();
+    let links = home.dir.path().join("links");
+    std::fs::create_dir_all(&links).unwrap();
+    let link = links.join("app");
+    std::os::unix::fs::symlink(&repo, &link).unwrap();
+    tools.script(android(
+        &tools,
+        status_entry(&tools, &[("s1", EMULATOR, link.to_str().unwrap())]),
+    ));
+    read_sessions(&home, 1);
+    let refused = |home: &Home| {
+        let e = forget(home, &info.id).unwrap_err();
+        assert_eq!(e.code, ErrorCode::ResourceInUse, "{e:?}");
+        assert!(
+            e.details["live"]
+                .to_string()
+                .contains("a session of agent-device on"),
+            "{e:?}"
+        );
+    };
+    refused(&home);
+
+    std::fs::remove_dir_all(&repo).unwrap();
+    let out = home.hostler().args(["service", "stop"]).output().unwrap();
+    assert!(out.status.success(), "service stop: {}", stderr(&out));
+    start(&home, &tools, &agent);
+    read_sessions(&home, 1);
+    refused(&home);
+
+    tools.script(android(&tools, status_entry(&tools, &[])));
+    read_sessions(&home, 0);
+    forget(&home, &info.id).unwrap();
 }

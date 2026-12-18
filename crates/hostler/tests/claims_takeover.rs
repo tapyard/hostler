@@ -1175,14 +1175,7 @@ fn run_with_a_nested_heavy_run(
     let wrapper = Proc::wrapper();
     let req = lease(ws, &wrapper.id, ResourceId::screen());
     granted(acquire(home, &req));
-    let ledger = home.home.join("no-looky-ledger.json");
-    let command = Proc::spawn_env(
-        &script,
-        &[
-            ("HOSTLER_HOME", home.home.as_os_str()),
-            ("HOSTLER_LOOKY_LEDGER", ledger.as_os_str()),
-        ],
-    );
+    let command = Proc::spawn_env(&script, &[("HOSTLER_HOME", home.home.as_os_str())]);
     unix::start_run(home, &req.id, &command);
     (req, wrapper, command, trigger, pid, exit)
 }

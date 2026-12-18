@@ -1,0 +1,17 @@
+{
+  "id": 93,
+  "method": "ranges.reassign",
+  "params": {
+    "path": "/work/app",
+    "range": {
+      "name": "metro",
+      "pool": "ports",
+      "slots": [
+        "app",
+        "admin",
+        "docs"
+      ]
+    },
+    "workspace_id": "ws-1"
+  }
+}

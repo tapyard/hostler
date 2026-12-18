@@ -1064,6 +1064,8 @@ impl Host for Real {
             if within(deadline, BOOT_TIMEOUT).is_none() {
                 return Err("the boot did not start within its bound".to_owned());
             }
+            // P8 H0a-2-1: virtual-only spawns no emulator while no adb server listens.
+            svc.virtual_boot_allowed()?;
             let emulator = svc
                 .tools()
                 .emulator

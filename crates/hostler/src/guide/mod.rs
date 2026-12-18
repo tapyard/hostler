@@ -37,9 +37,15 @@ pub const TOPICS: &[Topic] = &[
         text: include_str!("holds.md"),
     },
     Topic {
+        name: "ranges",
+        summary: "per-checkout values from machine-wide pools: Metro ports, number blocks, \
+                  the one-time import and its undo, and forgetting a workspace",
+        text: include_str!("ranges.md"),
+    },
+    Topic {
         name: "devices",
         summary: "phones, emulators and simulators: onboarding, leases, holds, agent-device \
-                  sessions and telemetry",
+                  sessions, React Native and telemetry",
         text: include_str!("devices.md"),
     },
     Topic {

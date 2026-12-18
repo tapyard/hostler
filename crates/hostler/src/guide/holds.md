@@ -24,8 +24,8 @@ under its project (`hostler workspace list`, the app's Projects).
 ```sh
 hostler hold screen                      # the desktop session, TTL 30 minutes
 hostler hold account qa-user             # one of this project's test accounts
-hostler hold device pixel-9              # a registered phone, emulator or simulator
-hostler hold device auto:ios:simulator --boot   # boot it headless if it is shut down
+hostler hold device pixel-9-emu          # a registered emulator (or simulator) by its alias
+hostler hold device iphone-air-sim --boot   # boot it headless if it is shut down
 hostler hold screen --ttl 90             # minutes; more than 0, at most 1440
 hostler release <id>                     # free it now
 hostler hold renew <id>                  # extend the TTL to now + the hold's TTL
@@ -67,8 +67,8 @@ A run or hold started in the workspace that already claims a resource **joins** 
 of queueing:
 
 - an **account** and a **device** are shared: two `run --account qa-user` commands (or two
-  `run --device pixel-9` commands) in one workspace run at once, and a `hostler hold account
-  qa-user` (or `hostler hold device pixel-9`) beside them joins them;
+  `run --device pixel-9-emu` commands) in one workspace run at once, and a `hostler hold account
+  qa-user` (or `hostler hold device pixel-9-emu`) beside them joins them;
 - the **screen** is shared only by a hold (`hostler hold screen`, then any number of
   `run --screen` under it) and by re-entrant nesting — a `hostler run` started inside a command
   that already holds the resource. A second `run --screen` beside another screen lease of the same
@@ -133,9 +133,9 @@ Every `hostler run` that took a resource ends with one stderr line per resource:
 [hostler] account qa-user: still held by your hold h1 until 14:30; hostler release h1 frees it.
 [hostler] account qa-user: released (your hold h1 ended while the command ran).
 [hostler] account qa-user: released; this workspace's run c2 still uses it.
-[hostler] device pixel-9: released; free.
-[hostler] device pixel-9: released; still reserved by this workspace (hostler devices unreserve pixel-9 frees it).
-[hostler] device pixel-9: shut down in 2 min unless claimed (hostler booted it).
+[hostler] device pixel-9-emu: released; free.
+[hostler] device pixel-9-emu: released; still reserved by this workspace (hostler devices unreserve pixel-9-emu frees it).
+[hostler] device pixel-9-emu: shut down in 2 min unless claimed (hostler booted it).
 [hostler] screen: taken over by /work/b while the command ran.
 [hostler] screen: the service did not answer; the claim ends when this process is gone.
 [hostler] screen: held by the enclosing run.
@@ -181,9 +181,9 @@ A live holder's resource moves only through a recorded takeover:
 ```sh
 hostler run --screen --force --confirmation screen -- ./drive-the-gui
 hostler run --account qa-user --force --confirmation qa-user -- ./login-test
-hostler run --device pixel-9 --force --confirmation pixel-9 -- ./gradlew connectedAndroidTest
+hostler run --heavy=gradle --device pixel-9-emu --force --confirmation pixel-9-emu -- ./gradlew connectedAndroidTest
 hostler hold screen --force --confirmation screen
-hostler hold device pixel-9 --force --confirmation pixel-9
+hostler hold device pixel-9-emu --force --confirmation pixel-9-emu
 hostler release <id> --force --confirmation screen
 ```
 

@@ -10,7 +10,7 @@ Wrap a command when it is heavy:
 ```sh
 hostler run --heavy -- ./gradlew assembleRelease
 hostler run --heavy=deps -- yarn install
-hostler run --heavy=ios-build --max-wait 90 -- bundle exec pod install
+hostler run --heavy=ios-build --max-wait 90 -- sh -c 'cd ios && bundle exec pod install'
 ```
 
 Outside a build tool, do not wrap quick commands (tests, linters, a single file build). The point
@@ -28,6 +28,29 @@ wrapped, tests and lint included, because they all share the Gradle daemon and i
 
 Kinds are free labels for people and history. `--heavy` alone means `other`; an explicit kind must
 match `^[a-z0-9-]{1,32}$` (for example `gradle`, `ios-build`, `deps`).
+
+## React Native kinds
+
+A React Native project conventionally uses these heavy kinds (labels for people and history):
+
+- `deps` — package installs and codegen: `hostler run --heavy=deps -- yarn install`;
+- `pods` — `pod install` in the `ios/` folder:
+  `hostler run --heavy=pods -- sh -c 'cd ios && bundle exec pod install'`;
+- `android-build` — a React Native Android build (and a device install only under
+  `hostler run --device <alias>` with an explicit target, as in `hostler guide devices`);
+- `ios-build` — an iOS native build;
+- `native-check` — a native compile check that shares Gradle's daemon and caches.
+
+In a React Native checkout the Gradle wrapper lives at **`android/gradlew`**, not a root
+`./gradlew`; it shares the Gradle daemon like every other Gradle run, so wrap it too. Run it
+from the checkout root with `-p android`, or `cd android` inside the wrapped command:
+
+```sh
+hostler run --heavy=gradle -- ./android/gradlew -p android :app:assembleDebug
+hostler run --heavy=android-build -- sh -c 'cd android && ./gradlew :app:assembleDebug'
+```
+
+`hostler init` proposes `android/gradlew` among a React Native project's `[heavy]` commands.
 
 ## When the slot is released
 
@@ -118,9 +141,6 @@ hostler queue withdraw --id <id>  # remove your request if it has not started
 hostler queue stop <id> --force --confirmation <id>  # a person: stop a running task
 hostler queue capacity set 2      # 1–16, default 1; persistent
 ```
-
-Snapshots marked `[rn-looky ledger]` are running heavy tasks rn-looky recorded; they count against
-capacity but hostler does not own or stop them.
 
 `hostler queue withdraw` is safe and always available to the agent that made the request.
 

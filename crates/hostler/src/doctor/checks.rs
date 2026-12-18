@@ -17,11 +17,14 @@ use serde_json::{Value, json};
 
 use crate::client::{Client, SANDBOX_DENIED, is_sandbox_denied};
 use crate::contract::accounts::AccountInfo;
-use crate::contract::claims::{ClaimKind, ClaimsSnapshot, HoldBinding, WorkspaceInfo};
+use crate::contract::claims::{
+    ClaimKind, ClaimsSnapshot, HoldBinding, WorkspaceInfo, WorkspaceLookup, WorkspaceLookupQuery,
+};
 use crate::contract::devices::{AdbState, DevicesSnapshot, ToolStatus};
 use crate::contract::doctor::{Check, CheckStatus, Fix, Who};
 use crate::contract::heavy::ServiceStatus;
 use crate::contract::init::MainCheckout;
+use crate::contract::ranges::{RangesShow, RangesView};
 use crate::contract::secrets::{LockState, ProjectInfo, ProjectRef, SecretList, SecretState};
 use crate::contract::wire::Request;
 use crate::contract::{CONTRACT_VERSION, ErrorCode, HostlerError};
@@ -147,7 +150,8 @@ enum Svc {
 #[derive(Debug)]
 enum ConfigState {
     Absent,
-    Valid(ProjectConfig),
+    /// Boxed: a parsed config is far larger than the other variants (clippy).
+    Valid(Box<ProjectConfig>),
     Invalid(Vec<ConfigProblem>),
     Unreadable(String),
 }
@@ -165,7 +169,7 @@ impl ProjectFacts {
 
     fn valid(&self) -> Option<&ProjectConfig> {
         match &self.config {
-            ConfigState::Valid(config) => Some(config),
+            ConfigState::Valid(config) => Some(&**config),
             _ => None,
         }
     }
@@ -242,7 +246,7 @@ impl<'a> Ctx<'a> {
                 Err(ReadRefused::NotFound) => ConfigState::Absent,
                 Err(other) => ConfigState::Unreadable(other.to_string()),
                 Ok(src) => match config::parse(&src) {
-                    Ok(config) => ConfigState::Valid(config),
+                    Ok(config) => ConfigState::Valid(Box::new(config)),
                     Err(problems) => ConfigState::Invalid(problems),
                 },
             };
@@ -355,6 +359,7 @@ pub(crate) async fn gather(env: &DoctorEnv, cwd: &Path, deadline: Instant) -> Ve
     out.push(approved);
     out.push(project_docs(&ctx));
     out.push(project_device_rules(&ctx));
+    out.push(project_ranges(&mut ctx).await);
     out.extend(secrets_required(&mut ctx).await);
     out.extend(accounts_required(&mut ctx).await);
     out.extend(tools(&mut ctx).await);
@@ -1357,6 +1362,167 @@ fn project_device_rules(ctx: &Ctx) -> Found {
     }
 }
 
+/// `project.ranges`: this checkout's declared ranges against its allocations and the machine's
+/// pools (P8a). A declared range without an allocation is fixed by `hostler ranges ensure` only
+/// when every pool it names exists; a missing pool, changed slots or a moved pool is the
+/// person's command (or `hostler ranges reassign`, which an agent runs only with the operator's
+/// explicit permission) and never a safe fix.
+async fn project_ranges(ctx: &mut Ctx<'_>) -> Found {
+    const ID: &str = "project.ranges";
+    let (project_ref, root, declared) = match &ctx.project {
+        None => return Found::skipped(ID, NOT_IN_CHECKOUT),
+        Some(project) => {
+            let Some(config) = project.valid() else {
+                return Found::skipped(
+                    ID,
+                    "hostler.toml is missing or invalid (see project.config)",
+                );
+            };
+            (
+                project.project.clone(),
+                display_path(project.root()),
+                config.range_decls(),
+            )
+        }
+    };
+    if declared.is_empty() {
+        return Found::ok(ID, "hostler.toml declares no ranges");
+    }
+    // `workspace.lookup`: a read that registers nothing.
+    let lookup = match ctx
+        .call::<WorkspaceLookup>(Request::WorkspaceLookup(WorkspaceLookupQuery {
+            project: project_ref,
+            root,
+        }))
+        .await
+    {
+        Ok(lookup) => lookup,
+        Err(why) => return Found::skipped(ID, why),
+    };
+    let view = match ctx
+        .call::<RangesView>(Request::RangesShow(RangesShow {
+            workspace_id: lookup.workspace.map(|workspace| workspace.id),
+            declared: declared.clone(),
+        }))
+        .await
+    {
+        Ok(view) => view,
+        Err(why) => return Found::skipped(ID, why),
+    };
+
+    let pools: std::collections::BTreeSet<&str> = view
+        .pools
+        .iter()
+        .map(|pool| pool.definition.name.as_str())
+        .collect();
+    let mut missing_pools: Vec<(String, String)> = Vec::new();
+    let mut missing_ready: Vec<String> = Vec::new();
+    for decl in &view.missing {
+        if pools.contains(decl.pool.as_str()) {
+            missing_ready.push(decl.name.clone());
+        } else {
+            missing_pools.push((decl.pool.clone(), decl.name.clone()));
+        }
+    }
+    let mut conflicts: Vec<(String, String)> = Vec::new();
+    for decl in &declared {
+        let Some(allocation) = view
+            .allocations
+            .iter()
+            .find(|allocation| allocation.range == decl.name)
+        else {
+            continue;
+        };
+        if allocation.pool != decl.pool {
+            conflicts.push((
+                decl.name.clone(),
+                format!(
+                    "range {} moved from pool {} to pool {} in hostler.toml",
+                    decl.name, allocation.pool, decl.pool
+                ),
+            ));
+            continue;
+        }
+        let have: std::collections::BTreeSet<&str> = allocation
+            .slots
+            .iter()
+            .map(|slot| slot.slot.as_str())
+            .collect();
+        let want: std::collections::BTreeSet<&str> =
+            decl.slots.iter().map(String::as_str).collect();
+        if have != want || have.len() != decl.slots.len() {
+            conflicts.push((
+                decl.name.clone(),
+                format!("range {}: slots changed", decl.name),
+            ));
+        }
+    }
+
+    if !missing_pools.is_empty() {
+        let commands: Vec<String> = missing_pools
+            .iter()
+            .map(|(pool, _)| crate::contract::ranges::errors::define_command(pool))
+            .collect();
+        let list: Vec<String> = missing_pools
+            .iter()
+            .map(|(pool, range)| {
+                format!(
+                    "range {range} names pool {pool}, which this machine has not defined; a \
+                     person runs {}",
+                    crate::contract::ranges::errors::define_command(pool)
+                )
+            })
+            .collect();
+        return Found::new(ID, CheckStatus::Problem, list.join("; "))
+            .details(json!({
+                "missing_pools": missing_pools
+                    .iter()
+                    .map(|(pool, range)| json!({ "pool": pool, "range": range }))
+                    .collect::<Vec<_>>(),
+            }))
+            .fix(person(
+                Some(&commands[0]),
+                "a person defines the pool in a terminal; there is no default ports pool",
+            ));
+    }
+    if !conflicts.is_empty() {
+        let first = conflicts[0].0.clone();
+        let list: Vec<&str> = conflicts.iter().map(|(_, text)| text.as_str()).collect();
+        return Found::new(ID, CheckStatus::Problem, list.join("; "))
+            .details(json!({
+                "conflicts": conflicts
+                    .iter()
+                    .map(|(range, problem)| json!({ "range": range, "problem": problem }))
+                    .collect::<Vec<_>>(),
+            }))
+            .fix(person(
+                Some(&format!("hostler ranges reassign {first}")),
+                "reassign retires the old values and gives new ones; an agent runs it only with \
+                 the operator's explicit permission",
+            ));
+    }
+    if !missing_ready.is_empty() {
+        return Found::new(
+            ID,
+            CheckStatus::Warn,
+            format!(
+                "declared ranges without an allocation yet: {}; hostler ranges ensure",
+                missing_ready.join(", ")
+            ),
+        )
+        .details(json!({ "missing": missing_ready }))
+        .safe_fix(
+            "hostler ranges ensure",
+            "registers this checkout and allocates its declared ranges in one transaction",
+            FixAction::RangesEnsure,
+        );
+    }
+    Found::ok(
+        ID,
+        format!("{} declared range(s) are allocated", declared.len()),
+    )
+}
+
 /// Why the per-name secret and account checks cannot ask the service, if they cannot.
 fn vault_gate(ctx: &Ctx) -> Option<String> {
     if ctx.client.is_none() {
@@ -1536,17 +1702,21 @@ async fn accounts_required(ctx: &mut Ctx<'_>) -> Vec<Found> {
 // ---------------------------------------------------------------------------------------------
 // Tools, claims, the workspace
 
-const TOOL_IDS: [&str; 5] = [
+const TOOL_IDS: [&str; 6] = [
     "tools.adb",
     "tools.emulator",
     "tools.xcrun",
     "tools.ideviceinfo",
     "tools.agent_device",
+    "tools.virtual_only",
 ];
 
 async fn tools(ctx: &mut Ctx<'_>) -> Vec<Found> {
     let snapshot = match ctx
-        .call::<DevicesSnapshot>(Request::DevicesList { all: false })
+        .call::<DevicesSnapshot>(Request::DevicesList {
+            all: false,
+            workspace_id: None,
+        })
         .await
     {
         Ok(snapshot) => snapshot,
@@ -1560,7 +1730,53 @@ async fn tools(ctx: &mut Ctx<'_>) -> Vec<Found> {
     let config = ctx.project.as_ref().and_then(ProjectFacts::valid);
     let android = config.is_some_and(|c| !c.apps.android.is_empty());
     let ios = config.is_some_and(|c| !c.apps.ios.is_empty());
-    tool_checks(&snapshot.tools, android, ios, cfg!(target_os = "macos"))
+    let mut found = tool_checks(&snapshot.tools, android, ios, cfg!(target_os = "macos"));
+    found.push(virtual_only_check(
+        &snapshot.tools,
+        ctx.env.paths.custom_home,
+        ctx.env.virtual_only_env,
+    ));
+    found
+}
+
+/// P8a: `HOSTLER_VIRTUAL_ONLY=1` warnings. The "physical devices are not read" message is
+/// based on the service's own `ToolStatus.virtual_only`, never on doctor's environment. A shell
+/// that merely has the variable gets a separate warning: a service started from it would
+/// inherit it. Neither fix restarts the service from such a shell; the variable is unset first.
+fn virtual_only_check(tools: &ToolStatus, custom_home: bool, env_set: bool) -> Found {
+    const ID: &str = "tools.virtual_only";
+    if custom_home {
+        return Found::skipped(
+            ID,
+            "HOSTLER_HOME is set: a test home may use virtual-only discovery",
+        );
+    }
+    if tools.virtual_only {
+        return Found::new(
+            ID,
+            CheckStatus::Warn,
+            "HOSTLER_VIRTUAL_ONLY=1 is set for the default home: physical devices are not read",
+        )
+        .fix(person(
+            None,
+            "unset HOSTLER_VIRTUAL_ONLY for the service (in the shell or service manager that \
+             starts it), then restart it: hostler service restart. A test home sets it on \
+             purpose",
+        ));
+    }
+    if env_set {
+        return Found::new(
+            ID,
+            CheckStatus::Warn,
+            "HOSTLER_VIRTUAL_ONLY=1 is set in this shell; a service started from it will read no \
+             physical device",
+        )
+        .fix(agent(
+            None,
+            "unset HOSTLER_VIRTUAL_ONLY in this shell before starting or restarting the service",
+        ));
+    }
+    Found::ok(ID, "virtual-only discovery is off for the default home")
 }
 
 fn detect() -> Fix {
@@ -1979,6 +2195,7 @@ mod tests {
             sessions_last_good_ms: None,
             sessions_reason: None,
             problems: vec!["something to look at".into()],
+            virtual_only: false,
         };
         let statuses = |android, ios, macos| -> Vec<(String, CheckStatus)> {
             tool_checks(&tools, android, ios, macos)
@@ -2022,6 +2239,49 @@ mod tests {
                 .iter()
                 .all(|f| f.action.is_none())
         );
+    }
+
+    #[test]
+    fn virtual_only_check_separates_the_service_and_shell_warnings() {
+        let tools = |virtual_only| ToolStatus {
+            adb: None,
+            adb_state: AdbState::Missing,
+            emulator: None,
+            xcrun: false,
+            ideviceinfo: None,
+            agent_device: None,
+            node: None,
+            agent_device_in_use: false,
+            sessions_known: false,
+            sessions_last_good_ms: None,
+            sessions_reason: None,
+            problems: Vec::new(),
+            virtual_only,
+        };
+        let found = virtual_only_check(&tools(true), false, false);
+        assert_eq!(found.check.status, CheckStatus::Warn);
+        assert!(
+            found
+                .check
+                .message
+                .contains("physical devices are not read")
+        );
+        assert!(found.check.fix.as_ref().is_some_and(
+            |fix| fix.command.is_none() && fix.text.contains("unset HOSTLER_VIRTUAL_ONLY")
+        ));
+        let found = virtual_only_check(&tools(false), false, true);
+        assert_eq!(found.check.status, CheckStatus::Warn);
+        assert!(found.check.message.contains("set in this shell"));
+        assert!(
+            !found
+                .check
+                .message
+                .contains("physical devices are not read")
+        );
+        let found = virtual_only_check(&tools(false), false, false);
+        assert_eq!(found.check.status, CheckStatus::Ok);
+        let found = virtual_only_check(&tools(true), true, true);
+        assert_eq!(found.check.status, CheckStatus::Skipped);
     }
 
     #[test]

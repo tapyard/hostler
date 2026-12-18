@@ -323,7 +323,7 @@ impl Generator {
             let value = match samples::answer(m.answer) {
                 AnswerSample::Unit => continue,
                 AnswerSample::One(s) => s.value,
-                AnswerSample::List(s) => Value::Array(vec![s.value]),
+                AnswerSample::List(s) => s.value,
             };
             let ty = self.de.answers[&key].swift().unwrap();
             put(format!("answer.{key}.json"), Fixture::Value(ty), value);
@@ -685,6 +685,44 @@ mod tests {
                 .unwrap();
             let body = body.split("\n    }").next().unwrap();
             assert!(body.contains("try await sensitiveAnswer("), "{name}");
+        }
+    }
+
+    /// P8a H1a-10: the generated examples keep the contract's own relations: a reassign issues
+    /// values it does not retire, a forget releases only its own workspace's rows, a prune drops
+    /// no reservation, an eviction belongs to the pool it changes, and each `workspace.list`
+    /// row names only its own allocations (one row has none).
+    #[test]
+    fn p8_samples_keep_their_relations() {
+        let r = samples::reassign_outcome();
+        for slot in &r.allocation.slots {
+            assert!(
+                r.retired.iter().all(|old| old.value != slot.value),
+                "{slot:?} is retired and reissued"
+            );
+        }
+        assert_eq!(r.allocation.generation, 2);
+        let prune = samples::prune_outcome();
+        for f in &prune.forgotten {
+            assert!(f.dropped_reservations.is_empty(), "{f:?}");
+            for a in &f.released {
+                assert_eq!(
+                    (&a.workspace_id, &a.workspace_path),
+                    (&f.workspace_id, &f.path)
+                );
+            }
+        }
+        let pool = samples::pool_outcome();
+        for e in &pool.evicted {
+            assert_eq!(e.pool, pool.pool.definition.name);
+        }
+        let rows = samples::workspace_rows();
+        assert!(rows.iter().any(|r| r.allocations.is_empty()));
+        assert!(rows.iter().any(|r| !r.allocations.is_empty()));
+        for row in &rows {
+            for a in &row.allocations {
+                assert_eq!((&a.workspace_id, &a.workspace_path), (&row.id, &row.path));
+            }
         }
     }
 

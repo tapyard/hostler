@@ -35,8 +35,9 @@ const VERSION_EVERY_MS: i64 = 60 * 60 * 1000;
 const STOP_POLL: Duration = Duration::from_millis(500);
 /// `canonical_workspace`'s bound (P3-9).
 pub const CANONICAL_BOUND: Duration = Duration::from_secs(1);
-/// The version hostler targets (D13); older ones only warn (P-3).
-pub const TARGET_VERSION: (u32, u32, u32) = (0, 21, 36);
+/// The version hostler targets (D13); older ones only warn (P-3). 0.21.46 since P8a H3: its
+/// status adds `data.devices[]`, which `parse_status` ignores (H0 F2).
+pub const TARGET_VERSION: (u32, u32, u32) = (0, 21, 46);
 /// Debug builds: the directory standing in for `~/.agent-device`. With the fake tools and none
 /// set, there is no claims dir (agent-device is not in use).
 pub const TEST_AGENT_DEVICE_HOME_ENV: &str = "HOSTLER_TEST_AGENT_DEVICE_HOME";
@@ -237,6 +238,14 @@ pub(crate) fn sanitized(text: &str) -> String {
     out
 }
 
+/// The key in a session's `stop` data that holds its workspace path as agent-device reported it
+/// (HR-3), stored with the session, so a restart keeps it too.
+pub const REPORTED_WORKSPACE: &str = "reported_workspace";
+
+/// The key in a session's `stop` data that holds the last canonical path a good read mapped it
+/// to (HR2-2), for `workspace forget` and `prune` only.
+pub const LAST_WORKSPACE: &str = "last_workspace";
+
 /// The live claims as raw sessions, with their canonical workspace and the stopper's data. The
 /// service maps them to devices in every rebuild (P3bT9b-1), never only here.
 pub fn to_raw(
@@ -264,13 +273,27 @@ pub fn to_raw(
                 stop["node"] = cmd.node.display().to_string().into();
                 stop["script"] = cmd.script.display().to_string().into();
             }
+            // HR-3: the path agent-device reported, kept as reported. When it no longer
+            // canonicalizes (the checkout was removed under a live session), `workspace forget`
+            // and `prune` still find the rows it may belong to (`REPORTED_WORKSPACE`); grants
+            // use only the canonical path.
+            if Path::new(&c.workspace).is_absolute() {
+                stop[REPORTED_WORKSPACE] = c.workspace.clone().into();
+            }
+            // HR2-2: the canonical owner path of this read, kept for the same session when a
+            // later read cannot canonicalize (a checkout reached through a link, then removed);
+            // the service carries it forward (`apply_session_read`).
+            let workspace_path = canonical(&c.workspace);
+            if let Some(path) = &workspace_path {
+                stop[LAST_WORKSPACE] = path.clone().into();
+            }
             RawSession {
                 platform: c.platform,
                 platform_text: platform,
                 device_id: c.device_id.clone(),
                 name: sanitized(&c.name),
                 session: c.session.clone(),
-                workspace_path: canonical(&c.workspace),
+                workspace_path,
                 stop,
                 since_ms: 0,
                 mapped: Vec::new(),
@@ -308,6 +331,7 @@ impl ForeignClaimSource for AgentDeviceSource {
 // The sessions cycle
 
 /// Where agent-device's claims would be.
+#[derive(Debug, PartialEq, Eq)]
 enum ClaimsDir {
     At(PathBuf),
     /// Debug builds with the fake tools and no test home: never in use.
@@ -316,24 +340,55 @@ enum ClaimsDir {
     Unknown,
 }
 
-/// `~/.agent-device/device-claims`: agent-device is in use on this machine when it exists (P3-4).
-fn claims_dir() -> ClaimsDir {
-    if cfg!(debug_assertions) {
-        if let Some(home) = std::env::var_os(TEST_AGENT_DEVICE_HOME_ENV) {
+/// `<home>/.agent-device/device-claims`. agent-device 0.21.46 writes every daemon's claim there,
+/// whatever its `AGENT_DEVICE_STATE_DIR` (P8a H0 F1): a per-phone daemon needs no other place.
+pub(crate) fn home_claims_dir(home: &Path) -> PathBuf {
+    home.join(".agent-device").join("device-claims")
+}
+
+/// The environment `claims_dir` reads, as values (R1 H3-9: the selection is tested on them).
+/// `state_dir` (`AGENT_DEVICE_STATE_DIR`) is read only to show it is never used (F1).
+struct ClaimsEnv {
+    test_home: Option<std::ffi::OsString>,
+    fake_tools: bool,
+    home: Option<std::ffi::OsString>,
+    userprofile: Option<std::ffi::OsString>,
+    #[allow(dead_code)]
+    state_dir: Option<std::ffi::OsString>,
+}
+
+impl ClaimsEnv {
+    fn current() -> ClaimsEnv {
+        ClaimsEnv {
+            test_home: std::env::var_os(TEST_AGENT_DEVICE_HOME_ENV),
+            fake_tools: std::env::var_os(tools::FAKE_TOOLS_ENV).is_some(),
+            home: std::env::var_os("HOME"),
+            userprofile: std::env::var_os("USERPROFILE"),
+            state_dir: std::env::var_os("AGENT_DEVICE_STATE_DIR"),
+        }
+    }
+}
+
+/// `~/.agent-device/device-claims` (`USERPROFILE` on Windows, `HOME` elsewhere), never under the
+/// state dir. Debug builds: the test home's `device-claims`, or none with the fake tools.
+fn resolve_claims_dir(env: &ClaimsEnv, windows: bool, debug: bool) -> ClaimsDir {
+    if debug {
+        if let Some(home) = &env.test_home {
             return ClaimsDir::At(PathBuf::from(home).join("device-claims"));
         }
-        if std::env::var_os(tools::FAKE_TOOLS_ENV).is_some() {
+        if env.fake_tools {
             return ClaimsDir::NotHere;
         }
     }
-    match std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }) {
-        Some(home) => ClaimsDir::At(
-            PathBuf::from(home)
-                .join(".agent-device")
-                .join("device-claims"),
-        ),
+    match if windows { &env.userprofile } else { &env.home } {
+        Some(home) => ClaimsDir::At(home_claims_dir(Path::new(home))),
         None => ClaimsDir::Unknown,
     }
+}
+
+/// `~/.agent-device/device-claims`: agent-device is in use on this machine when it exists (P3-4).
+fn claims_dir() -> ClaimsDir {
+    resolve_claims_dir(&ClaimsEnv::current(), cfg!(windows), cfg!(debug_assertions))
 }
 
 /// Whether agent-device is in use here; `Err` (a failed read, fail closed) when that cannot be

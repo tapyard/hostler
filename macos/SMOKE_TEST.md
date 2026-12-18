@@ -221,7 +221,7 @@ Against the scratch service with a throwaway database:
       Release…, Withdraw, Take over… work and each confirmation names its CLI command.
 - [ ] **Queue.** Expected: the All/Running/Waiting/Finished segments count their rows; a waiting
       task can be withdrawn; a running hostler task's Stop… asks for its id, passes the gate,
-      then records it stopped; a foreign (rn-looky) task offers neither.
+      then records it stopped.
 - [ ] **Screen and Accounts.** Expected: the Screen page shows the holder, its TTL and who waits;
       Take over… asks for the workspace and the typed token. Accounts lists fields set or
       missing, reveals through the gate, and sets/removes a field.

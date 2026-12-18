@@ -133,6 +133,6 @@ import Testing
                    kind: kind, registered: registered, alias: id, aliasByPerson: true,
                    model: "Pixel", connected: connected, ready: connected, transports: [],
                    bootedByHostler: false, shuttingDown: false, removing: false, sessions: [],
-                   checkingSessions: false, firstSeenMs: 0, lastSeenMs: 0)
+                   checkingSessions: false, firstSeenMs: 0, lastSeenMs: 0, endpoints: [])
     }
 }

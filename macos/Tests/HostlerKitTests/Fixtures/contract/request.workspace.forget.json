@@ -1,0 +1,10 @@
+{
+  "id": 88,
+  "method": "workspace.forget",
+  "params": {
+    "drop_reservations": true,
+    "expect_id": "ws-2",
+    "person": false,
+    "target": "/work/gone"
+  }
+}

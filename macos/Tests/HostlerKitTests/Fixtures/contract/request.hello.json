@@ -3,6 +3,6 @@
   "method": "hello",
   "params": {
     "client": "cli",
-    "contract_version": 8
+    "contract_version": 9
   }
 }

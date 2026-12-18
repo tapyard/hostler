@@ -1,0 +1,23 @@
+{
+  "id": 94,
+  "method": "ranges.pool_define",
+  "params": {
+    "definition": {
+      "from": "+15550000000",
+      "kind": "block",
+      "name": "stage-phones",
+      "reserved": [
+        {
+          "from": "+15550009900",
+          "to": "+15550009999"
+        }
+      ],
+      "size": 100,
+      "to": "+15550009999"
+    },
+    "evict": [
+      "/work/old"
+    ],
+    "person": true
+  }
+}

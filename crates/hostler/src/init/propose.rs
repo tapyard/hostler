@@ -30,7 +30,8 @@ pub fn propose(root: &Path, detected: &Detected) -> ProjectConfig {
             docs: docs(detected),
             device_rules: None,
         },
-        ranges_present: false,
+        // Init never proposes ranges: pools are a person's, and a project adds its own.
+        ranges: std::collections::BTreeMap::new(),
     }
 }
 
@@ -95,6 +96,9 @@ fn heavy_commands(root: &Path, detected: &Detected) -> Vec<String> {
     };
     if has(ToolchainKind::Gradle) {
         add("./gradlew");
+    }
+    if has(ToolchainKind::ReactNative) {
+        add("android/gradlew");
     }
     if has(ToolchainKind::CocoaPods) {
         add("pod install");
@@ -296,7 +300,15 @@ mod tests {
                 (ToolchainKind::CocoaPods, "Podfile"),
             ]),
         );
-        assert_eq!(rn.heavy, ["pod install", "xcodebuild", "npm install",]);
+        assert_eq!(
+            rn.heavy,
+            [
+                "android/gradlew",
+                "pod install",
+                "xcodebuild",
+                "npm install"
+            ]
+        );
 
         let yarn = root_with(&["yarn.lock"]);
         assert_eq!(
@@ -305,7 +317,7 @@ mod tests {
                 &detected(&[(ToolchainKind::ReactNative, "package.json")])
             )
             .heavy,
-            ["yarn install"]
+            ["android/gradlew", "yarn install"]
         );
 
         let pnpm = root_with(&["pnpm-lock.yaml"]);

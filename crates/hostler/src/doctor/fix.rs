@@ -42,6 +42,7 @@ pub async fn apply(env: &DoctorEnv, cwd: &Path, action: FixAction, until: Instan
         FixAction::Start => start(env).await,
         FixAction::Restart => restart(env, until).await,
         FixAction::DocsBlock => docs_block(cwd),
+        FixAction::RangesEnsure => ranges_ensure(env, cwd).await,
     }
 }
 
@@ -159,6 +160,51 @@ async fn restart(env: &DoctorEnv, until: Instant) -> Applied {
     {
         Ok(_) => Applied::Ran("restarted the service".into()),
         Err(e) => Applied::Ran(format!("stopped, but the start failed: {}", e.message)),
+    }
+}
+
+/// `hostler ranges ensure` for `project.ranges`: registers the checkout (workspace.resolve) and
+/// allocates its whole declared set in one service transaction. Only safe when every pool the
+/// declarations name already exists, which the check verified; this never defines or changes a
+/// pool.
+async fn ranges_ensure(env: &DoctorEnv, cwd: &Path) -> Applied {
+    let current = match crate::project::current(cwd) {
+        Ok(current) => current,
+        Err(error) => return Applied::Refused(error.message),
+    };
+    let declared = current
+        .config
+        .as_ref()
+        .map(|config| config.range_decls())
+        .unwrap_or_default();
+    if declared.is_empty() {
+        return Applied::Refused("hostler.toml declares no ranges".into());
+    }
+    let mut client = match Client::connect(&env.paths).await {
+        Ok(client) => client,
+        Err(error) => return Applied::Refused(error.message),
+    };
+    let resolved = match client
+        .call(crate::cli::workspace::resolve_request(&current))
+        .await
+    {
+        Ok(value) => {
+            match serde_json::from_value::<crate::contract::claims::WorkspaceInfo>(value) {
+                Ok(info) => info,
+                Err(error) => return Applied::Ran(format!("unreadable workspace answer: {error}")),
+            }
+        }
+        Err(error) => return Applied::Refused(error.message),
+    };
+    let request =
+        crate::contract::wire::Request::RangesEnsure(crate::contract::ranges::RangesEnsure {
+            workspace_id: resolved.id,
+            path: resolved.path,
+            declared,
+        });
+    match client.call(request).await {
+        Ok(_) => Applied::Ran("allocated the declared ranges with hostler ranges ensure".into()),
+        Err(error) => Applied::Ran(error.message),
     }
 }
 

@@ -209,6 +209,8 @@ pub struct AdbGuard {
     target: AdbTarget,
     adb: Option<PathBuf>,
     last: Mutex<Option<(Instant, ServerSeen)>>,
+    /// One probe's bound: `PROBE_BOUND`; tests may give a longer one (`with_bound`).
+    bound: Duration,
 }
 
 impl AdbGuard {
@@ -217,7 +219,18 @@ impl AdbGuard {
             target,
             adb,
             last: Mutex::new(None),
+            bound: PROBE_BOUND,
         }
+    }
+
+    /// Tests only: a probe bound other than `PROBE_BOUND`. Windows refuses a connect to a
+    /// closed loopback port only after about 2 s (it retries the SYN), so within 1 s a closed
+    /// port reads as `Unknown`, never `NoServer`; a test that needs a real closed port read as
+    /// "no server" gives the guard time to see the refusal.
+    #[cfg(test)]
+    pub(crate) fn with_bound(mut self, bound: Duration) -> AdbGuard {
+        self.bound = bound;
+        self
     }
 
     /// The server now: a socket read, or the last answer when fresh. A foreign server is asked
@@ -240,7 +253,7 @@ impl AdbGuard {
             }
         }
         let seen = match &self.target {
-            AdbTarget::Tcp(addr) => match adb_server_version(addr, PROBE_BOUND) {
+            AdbTarget::Tcp(addr) => match adb_server_version(addr, self.bound) {
                 Probe::NoServer => ServerSeen::None,
                 Probe::Version(v) => ServerSeen::Version(v),
                 Probe::Unknown => ServerSeen::Unknown,

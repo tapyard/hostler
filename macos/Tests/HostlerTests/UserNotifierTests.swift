@@ -313,7 +313,7 @@ private struct UpdateService: HostlerTransport {
                 return try encoder.encode(Overview(serviceVersion: "0.0.8", heavy: queue,
                                                    claims: ClaimsSnapshot(resources: [], asOfSeq: 0), secrets: secrets))
             case .devicesList:
-                let tools = ToolStatus(adbState: .ours, xcrun: true, agentDeviceInUse: false, sessionsKnown: true, problems: [])
+                let tools = ToolStatus(adbState: .ours, xcrun: true, agentDeviceInUse: false, sessionsKnown: true, problems: [], virtualOnly: false)
                 return try encoder.encode(DevicesSnapshot(devices: [], unidentified: [], unmappedSessions: [],
                                                           tools: tools, atMs: 0, asOfSeq: 0))
             case .projectsSnapshot:

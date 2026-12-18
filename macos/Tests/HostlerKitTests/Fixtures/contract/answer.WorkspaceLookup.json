@@ -1,5 +1,5 @@
-[
-  {
+{
+  "workspace": {
     "id": "ws-1",
     "last_seen_ms": 3000,
     "note": "moved from /work/old",
@@ -8,4 +8,4 @@
     "project_id": "p1",
     "project_repointed": false
   }
-]
+}

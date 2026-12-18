@@ -30,3 +30,14 @@ Round-1 additions (P3b Task 2, synthetic or sanitized the same way):
   `adb-<id>._adb-tls-connect._tcp` line of the same phone.
 - adb-mismatch.txt — synthetic: the stderr shape of an adb client meeting a server of another version.
 - agent-device.cmd — the npm (cmd-shim) launcher shape on Windows, for resolving the package's bin script.
+
+P8a H3 additions (agent-device 0.21.46, from the H0 spike of 2026-12-18; paths, pids, start times
+and the simulator UDID are synthetic, `emulator-5554` and the device names are kept):
+- agent-device-status-0.21.46-statedir.json — `device status --json` read from a per-phone daemon's
+  `AGENT_DEVICE_STATE_DIR` while its session was open on the AVD: the same `data.claims[]` shape as
+  0.21.36 plus the new `data.devices[]` (`acquirable`, `blockedBy`, `owner`), which hostler ignores (F2).
+- agent-device-status-0.21.46-ios.json — the same for a simulator session (`appleOs: "ios"` kept).
+- agent-device-claims-0.21.46.json — names only, no content (F1): where that per-phone daemon wrote its
+  claim (`$HOME/.agent-device/device-claims/<sha>.json`, nothing under its state dir) and the claim
+  file's key names. The fixture's `<sha>` is a synthetic `0123456789abcdef`: the test writes the
+  file, and `<` and `>` are not allowed in a Windows file name.

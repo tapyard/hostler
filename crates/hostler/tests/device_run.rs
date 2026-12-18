@@ -189,7 +189,15 @@ impl Lab {
     }
 
     fn list(&self) -> DevicesSnapshot {
-        serde_json::from_value(self.home.call(Request::DevicesList { all: true }).unwrap()).unwrap()
+        serde_json::from_value(
+            self.home
+                .call(Request::DevicesList {
+                    all: true,
+                    workspace_id: None,
+                })
+                .unwrap(),
+        )
+        .unwrap()
     }
 
     fn until(&self, what: &str, done: impl Fn(&DevicesSnapshot) -> bool) {

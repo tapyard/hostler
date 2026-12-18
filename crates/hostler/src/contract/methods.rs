@@ -1,4 +1,4 @@
-//! The method table of contract 8 (spec §6.3): every wire method once, with the type of its
+//! The method table of contract 9 (spec §6.3): every wire method once, with the type of its
 //! answer, the client's bound, whether the person gate guards it (spec §8.5) and whether the
 //! app's facade offers it. The CLI's `client::call_bound` reads the bounds from here, and the
 //! Swift contract is generated from it (plan Task 3), so both sides share them.
@@ -35,7 +35,8 @@ pub enum Answer {
     /// Sensitive: one value.
     MaterializedSecret,
     WorkspaceInfo,
-    WorkspaceInfoList,
+    /// P8a H1a-2: `workspace.list`'s rows carry their allocations.
+    WorkspaceListItemList,
     ClaimOutcome,
     ReleaseOutcome,
     SeizureRecord,
@@ -69,6 +70,15 @@ pub enum Answer {
     ImportPreview,
     ImportArchiveOutcome,
     UpdateStatus,
+    // ---- P8a ----
+    WorkspaceLookup,
+    WorkspaceForgotten,
+    WorkspacePruneOutcome,
+    RangesView,
+    RangeAllocationList,
+    RangeReassignOutcome,
+    RangePoolOutcome,
+    RangeImportRecord,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -173,7 +183,7 @@ pub const METHODS: &[MethodSpec] = &[
         false,
     ),
     spec("workspace.resolve", A::WorkspaceInfo, CALL_MS, true),
-    spec("workspace.list", A::WorkspaceInfoList, CALL_MS, true),
+    spec("workspace.list", A::WorkspaceListItemList, CALL_MS, true),
     spec("claims.acquire", A::ClaimOutcome, CALL_MS, false),
     spec("claims.attach", A::ClaimOutcome, CALL_MS, false),
     spec("claims.started", A::Unit, CALL_MS, false),
@@ -267,6 +277,21 @@ pub const METHODS: &[MethodSpec] = &[
         true,
     ),
     spec("service.update_check", A::UpdateStatus, UPDATE_MS, true),
+    // ---- P8a (contract 9): the app shows no ranges and forgets no workspace ----
+    spec("workspace.lookup", A::WorkspaceLookup, CALL_MS, false),
+    // Forget, prune and the ranges writes wait for the claims lock and one immediate store
+    // transaction; as long as a vault call.
+    spec("workspace.forget", A::WorkspaceForgotten, VAULT_MS, false),
+    spec("workspace.prune", A::WorkspacePruneOutcome, VAULT_MS, false),
+    spec("ranges.show", A::RangesView, CALL_MS, false),
+    spec("ranges.ensure", A::RangesView, VAULT_MS, false),
+    spec("ranges.list", A::RangeAllocationList, CALL_MS, false),
+    spec("ranges.reassign", A::RangeReassignOutcome, VAULT_MS, false),
+    // `pool_set` of `ports` reads the OS ephemeral range (`netsh` on Windows) first.
+    spec("ranges.pool_define", A::RangePoolOutcome, VAULT_MS, false),
+    spec("ranges.pool_set", A::RangePoolOutcome, VAULT_MS, false),
+    spec("ranges.import", A::RangeImportRecord, VAULT_MS, false),
+    spec("ranges.import_undo", A::RangeImportRecord, VAULT_MS, false),
 ];
 
 /// The spec of a wire method name.
@@ -370,6 +395,17 @@ pub fn method_name(request: &Request) -> &'static str {
         Request::SecretsImportPreview(_) => "secrets.import_preview",
         Request::SecretsImportArchive(_) => "secrets.import_archive",
         Request::ServiceUpdateCheck(_) => "service.update_check",
+        Request::WorkspaceLookup(_) => "workspace.lookup",
+        Request::WorkspaceForget(_) => "workspace.forget",
+        Request::WorkspacePrune(_) => "workspace.prune",
+        Request::RangesShow(_) => "ranges.show",
+        Request::RangesEnsure(_) => "ranges.ensure",
+        Request::RangesList => "ranges.list",
+        Request::RangesReassign(_) => "ranges.reassign",
+        Request::RangesPoolDefine(_) => "ranges.pool_define",
+        Request::RangesPoolSet(_) => "ranges.pool_set",
+        Request::RangesImport(_) => "ranges.import",
+        Request::RangesImportUndo(_) => "ranges.import_undo",
     }
 }
 
@@ -455,6 +491,17 @@ mod tests {
                 "devices.boot",
                 "account.request",
                 "account.request_withdraw",
+                "workspace.lookup",
+                "workspace.forget",
+                "workspace.prune",
+                "ranges.show",
+                "ranges.ensure",
+                "ranges.list",
+                "ranges.reassign",
+                "ranges.pool_define",
+                "ranges.pool_set",
+                "ranges.import",
+                "ranges.import_undo",
             ]
         );
         for m in METHODS {

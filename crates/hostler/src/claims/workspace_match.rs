@@ -26,6 +26,80 @@ pub fn owning_workspace<'a>(
     exact.map(|(_, id)| id)
 }
 
+/// Every workspace that could own `canonical` (P8a H2-4, H2-2-3; for `workspace forget` only):
+/// the union of the workspaces tied at the deepest containing depth when paths compare by case,
+/// and of those tied at the deepest depth when case is ignored. Windows separators and verbatim
+/// prefixes are normalized in both (`case_insensitive` is the Windows form). So neither a
+/// case-insensitive volume nor a case-sensitive Windows folder can hide the real owner behind a
+/// deeper alias, and the registry's order never picks one of two rows at one path.
+/// `owning_workspace` (grants) is unchanged: it gives one owner, or none when it cannot tell.
+/// Empty for a path that is not canonical or that no workspace contains.
+pub fn candidate_owners<'a>(
+    ws: &'a [(String, String)],
+    canonical: &str,
+    case_insensitive: bool,
+) -> Vec<&'a str> {
+    let mut out = tied(ws, canonical, case_insensitive, false);
+    for id in tied(ws, canonical, case_insensitive, true) {
+        if !out.contains(&id) {
+            out.push(id);
+        }
+    }
+    out
+}
+
+/// Every workspace whose stored path is `reported` or a literal prefix of it at a path boundary
+/// (HR-3, HR2-2; for `workspace forget` and `prune` only): the owners a session may have when its
+/// path no longer canonicalizes (its checkout was removed). No depth rule: every containing row
+/// counts. Case is ignored on every system, as `candidate_owners`' folded half does (a
+/// case-insensitive volume); Windows separators and prefixes are normalized. Empty for a path
+/// that is not canonical.
+pub fn literal_owners<'a>(
+    ws: &'a [(String, String)],
+    reported: &str,
+    windows: bool,
+) -> Vec<&'a str> {
+    let folded = |path: &str| normalized_as(path, windows, true).map(|p| p.to_lowercase());
+    let Some(target) = folded(reported) else {
+        return Vec::new();
+    };
+    ws.iter()
+        .filter(|(_, path)| folded(path).is_some_and(|path| contains(&path, &target)))
+        .map(|(id, _)| id.as_str())
+        .collect()
+}
+
+/// The workspaces containing `canonical` at the deepest depth, every one of them.
+fn tied<'a>(
+    ws: &'a [(String, String)],
+    canonical: &str,
+    windows: bool,
+    fold: bool,
+) -> Vec<&'a str> {
+    let compared = |path: &str| {
+        normalized_as(path, windows, fold).map(|p| if fold { p.to_lowercase() } else { p })
+    };
+    let Some(target) = compared(canonical) else {
+        return Vec::new();
+    };
+    let containing: Vec<(usize, &str)> = ws
+        .iter()
+        .filter_map(|(id, path)| {
+            let path = compared(path)?;
+            let depth = path.split('/').filter(|c| !c.is_empty()).count();
+            contains(&path, &target).then_some((depth, id.as_str()))
+        })
+        .collect();
+    let Some(deepest) = containing.iter().map(|(depth, _)| *depth).max() else {
+        return Vec::new();
+    };
+    containing
+        .into_iter()
+        .filter(|(depth, _)| *depth == deepest)
+        .map(|(_, id)| id)
+        .collect()
+}
+
 /// The deepest workspace containing `canonical` and its depth in components; `fold` also
 /// ignores case (the Unix ambiguity check).
 fn deepest<'a>(
@@ -51,6 +125,12 @@ fn deepest<'a>(
 /// an empty path, or one with a `.`, `..` or empty component after its root (`/`, `c:/`, or a
 /// UNC path's `//`).
 fn normalized(path: &str, windows: bool) -> Option<String> {
+    normalized_as(path, windows, windows)
+}
+
+/// `normalized` with case folding chosen apart from the Windows separator and prefix rules
+/// (`candidate_owners` compares Windows paths both by case and without it).
+fn normalized_as(path: &str, windows: bool, fold: bool) -> Option<String> {
     let mut path = path.to_owned();
     if windows {
         if let Some(rest) = path.strip_prefix(r"\\?\UNC\") {
@@ -58,7 +138,10 @@ fn normalized(path: &str, windows: bool) -> Option<String> {
         } else if let Some(rest) = path.strip_prefix(r"\\?\") {
             path = rest.to_owned();
         }
-        path = path.replace('\\', "/").to_lowercase();
+        path = path.replace('\\', "/");
+        if fold {
+            path = path.to_lowercase();
+        }
     }
     while path.len() > 1 && path.ends_with('/') && !(windows && is_drive_root(&path)) {
         path.pop();
@@ -107,6 +190,77 @@ mod tests {
             .iter()
             .map(|(id, path)| ((*id).to_owned(), (*path).to_owned()))
             .collect()
+    }
+
+    #[test]
+    fn literal_owners_are_every_row_at_or_above_the_reported_path() {
+        let ws = registry(&[
+            ("outer", "/work/app"),
+            ("inner", "/work/app/.worktrees/feature"),
+            ("sibling", "/work/application"),
+        ]);
+        let owners = |path| {
+            let mut out = literal_owners(&ws, path, false);
+            out.sort();
+            out
+        };
+        assert_eq!(owners("/work/app"), vec!["outer"]);
+        assert_eq!(
+            owners("/work/app/.worktrees/feature/e2e"),
+            vec!["inner", "outer"]
+        );
+        assert_eq!(owners("/work/app2/src"), Vec::<&str>::new());
+        // A case variant (a case-insensitive volume) counts too.
+        assert_eq!(owners("/Work/App/src"), vec!["outer"]);
+        assert_eq!(owners("/work/app/../app"), Vec::<&str>::new());
+        let ws = registry(&[("w", r"C:\Work\App")]);
+        assert_eq!(literal_owners(&ws, r"c:\work\app\src", true), vec!["w"]);
+    }
+
+    #[test]
+    fn candidate_owners_lists_every_tied_deepest_workspace() {
+        let ws = registry(&[
+            ("b-later", "/work/app"),
+            ("a-first", "/work/app"),
+            ("inner", "/work/app/.worktrees/feature"),
+            ("cased", "/work/App"),
+        ]);
+        let owners = |path| {
+            let mut out = candidate_owners(&ws, path, false);
+            out.sort();
+            out
+        };
+        // Two rows at one path: both could own the session, whatever their order.
+        assert_eq!(owners("/work/app/src"), vec!["a-first", "b-later", "cased"]);
+        // A longer prefix wins alone.
+        assert_eq!(owners("/work/app/.worktrees/feature/e2e"), vec!["inner"]);
+        assert_eq!(owners("/elsewhere"), Vec::<&str>::new());
+        assert_eq!(owners("/work/app/../x"), Vec::<&str>::new());
+        // Windows: case and separators are one path.
+        let mut windows = candidate_owners(&ws, r"C:\work\app", true);
+        windows.sort();
+        assert!(windows.is_empty());
+        let ws = registry(&[("x", r"C:\Work\App"), ("y", "c:/work/app")]);
+        let mut windows = candidate_owners(&ws, r"c:\work\app\src", true);
+        windows.sort();
+        assert_eq!(windows, vec!["x", "y"]);
+        // H2-2-3: a case-sensitive Windows folder. The session is in App's own `inner\src`; the
+        // deeper `app\inner` only matches with case folded. Both count, so App is not hidden.
+        let ws = registry(&[("A", r"C:\work\App"), ("B", r"C:\work\app\inner")]);
+        let mut owners = candidate_owners(&ws, r"\\?\C:\work\App\inner\src", true);
+        owners.sort();
+        assert_eq!(owners, vec!["A", "B"]);
+        // The grant matcher keeps its answer (folded, the deeper one).
+        assert_eq!(
+            owning_workspace(&ws, r"C:\work\App\inner\src", true),
+            Some("B")
+        );
+        // A genuinely nested exact match still wins alone.
+        let ws = registry(&[("A", r"C:\work\App"), ("B", r"C:\work\App\inner")]);
+        assert_eq!(
+            candidate_owners(&ws, r"C:\work\App\inner\src", true),
+            vec!["B"]
+        );
     }
 
     #[test]

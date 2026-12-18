@@ -100,9 +100,8 @@ pub async fn run(opts: InitOptions) -> Result<InitReport, HostlerError> {
 pub async fn run_with(opts: InitOptions, rig: InitRig) -> Result<InitReport, HostlerError> {
     let InitOptions { cwd, write } = opts;
     // 1. The checkout and its config, resolved exactly as every other command resolves them:
-    //    `project::current` is where the checkout identity is checked to be lossless and where
-    //    the reserved `[ranges]` note is printed (plan P4 review R1-2). Outside a checkout it
-    //    answers P2's `NotInProject`.
+    //    `project::current` is where the checkout identity is checked to be lossless. Outside a
+    //    checkout it answers P2's `NotInProject`.
     let (checkout, project_ref, state, config, proposed_toml) = match project::current(&cwd) {
         Ok(current) => {
             let root = current.checkout.workspace_root.clone();
@@ -274,6 +273,13 @@ pub async fn run_with(opts: InitOptions, rig: InitRig) -> Result<InitReport, Hos
     }
     steps.extend(request_steps(&steps_config, reads.as_ref(), shell));
     steps.extend(account_steps(&steps_config, reads.as_ref(), shell));
+    if !steps_config.ranges.is_empty()
+        && reads
+            .as_ref()
+            .is_some_and(|reads| reads.has_ports_pool == Some(false))
+    {
+        steps.push(ranges_pool_step());
+    }
     if let Some(platforms) = missing_devices(&steps_config, reads.as_ref()) {
         steps.push(Step {
             id: "init.devices".into(),
@@ -878,6 +884,8 @@ struct ProjectReads {
     accounts: Vec<AccountInfo>,
     /// Every registered device.
     devices: Vec<DeviceInfo>,
+    /// Whether this machine has a `ports` pool; `None` when the read failed.
+    has_ports_pool: Option<bool>,
 }
 
 async fn project_reads(
@@ -896,6 +904,7 @@ async fn project_reads(
         missing_secrets: Vec::new(),
         accounts: Vec::new(),
         devices: Vec::new(),
+        has_ports_pool: None,
     };
     // `secret.list` and `account.list` need an approved project and an unlocked database.
     if info.approved && unlocked {
@@ -936,11 +945,29 @@ async fn project_reads(
     if (!config.apps.android.is_empty() || !config.apps.ios.is_empty())
         && let Some(snapshot) = call::<crate::contract::devices::DevicesSnapshot>(
             &mut client,
-            Request::DevicesList { all: false },
+            Request::DevicesList {
+                all: false,
+                workspace_id: None,
+            },
         )
         .await
     {
         reads.devices = snapshot.devices;
+    }
+    if let Some(view) = call::<crate::contract::ranges::RangesView>(
+        &mut client,
+        Request::RangesShow(crate::contract::ranges::RangesShow {
+            workspace_id: None,
+            declared: Vec::new(),
+        }),
+    )
+    .await
+    {
+        reads.has_ports_pool = Some(
+            view.pools
+                .iter()
+                .any(|pool| pool.definition.name == crate::contract::ranges::PORTS_POOL),
+        );
     }
     Some(reads)
 }
@@ -1216,6 +1243,23 @@ fn account_steps(config: &ProjectConfig, reads: Option<&ProjectReads>, shell: Sh
         });
     }
     steps
+}
+
+/// The person's ports pool step (P8a): a project with `[ranges]` on a machine without a `ports`
+/// pool. Pools are a person's, and there is no default ports pool.
+fn ranges_pool_step() -> Step {
+    Step {
+        id: "init.ranges.ports".into(),
+        who: Who::Person,
+        text: "set the machine's port pool (a person sets pools; there is no default ports pool)"
+            .into(),
+        command: Some("hostler ranges pool set ports <A-B>".into()),
+        argv: Some(
+            ["hostler", "ranges", "pool", "set", "ports", "<A-B>"]
+                .map(String::from)
+                .to_vec(),
+        ),
+    }
 }
 
 /// The detected app ids the project's `[apps]` does not declare yet (`init.config.apps`): an
@@ -1556,7 +1600,7 @@ mod tests {
             true,
             false,
             RegistrationState::Current,
-            &running(9, "9.9.9", Some(false)),
+            &running(CONTRACT_VERSION + 1, "9.9.9", Some(false)),
             false,
         );
         assert!(
@@ -1631,7 +1675,7 @@ mod tests {
                     true,
                     false,
                     registration,
-                    &running(9, "9.9.9", Some(false)),
+                    &running(CONTRACT_VERSION + 1, "9.9.9", Some(false)),
                     false
                 ),
                 Decision::Done(
@@ -1644,7 +1688,7 @@ mod tests {
                     true,
                     false,
                     registration,
-                    &running(9, "dev", Some(false)),
+                    &running(CONTRACT_VERSION + 1, "dev", Some(false)),
                     false
                 ),
                 Decision::Done(

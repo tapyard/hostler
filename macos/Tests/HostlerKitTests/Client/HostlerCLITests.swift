@@ -76,7 +76,7 @@ import Testing
     @Test func everyHostlerVariableButTheHomeIsScrubbed() async {
         let environment = ["PATH": "/usr/bin", "HOME": "/Users/x", "HOSTLER_HOME": "/tmp/h",
                            "HOSTLER_TEST_FAKE_TOOLS": "/fake", "HOSTLER_HEAVY_ID": "h1",
-                           "HOSTLER_LOOKY_LEDGER": "/l"]
+                           "HOSTLER_UPDATE_CHECK": "0"]
         let launcher = FakeProcessLauncher(Self.output(#"{"ok":true,"data":null,"error":null}"#))
         _ = await HostlerCLI(launcher: launcher, environment: environment).run(Self.invocation)
         #expect(launcher.launches[0].environment

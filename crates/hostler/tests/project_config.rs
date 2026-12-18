@@ -44,7 +44,9 @@ commands = [\"./gradlew\", \"pod install\"]
 docs = [\"AGENTS.md\"]
 device_rules = \"AGENTS.md#device-handling\"
 
-[ranges]
+[ranges.metro]
+pool = \"ports\"
+slots = [\"looky\", \"pulse\"]
 ";
 
 /// A value no output may ever hold.
@@ -80,14 +82,10 @@ fn full_schema_through_the_cli() {
     let value = envelope(&out);
     assert_eq!(value["ok"], json!(true), "{value}");
     assert_eq!(value["data"]["name"], json!("muse"), "{value}");
-    // `[ranges]` is accepted, and its note is printed once.
+    // `[ranges.<name>]` is read (P8a): no "reserved" note any more, and nothing on stderr.
     let err = stderr(&out);
-    assert_eq!(
-        err.matches("[ranges] is reserved for a later hostler version")
-            .count(),
-        1,
-        "{err}"
-    );
+    assert!(!err.contains("reserved"), "{err}");
+    assert!(!err.contains("[ranges]"), "{err}");
 
     // The human output names the project too.
     let out = run(&home, &repo, &["project"]);
@@ -149,6 +147,61 @@ fn invalid_config_is_never_a_value() {
     let all = format!("{}{}", stdout(&out), stderr(&out));
     assert!(!all.contains(MARKER), "{all}");
     assert!(all.contains("hostler.toml has problems"), "{all}");
+}
+
+#[test]
+fn invalid_ranges_name_their_lines_never_a_value() {
+    let home = Home::new();
+    let toml = format!(
+        "[ranges.metro]\n\
+         pool = \"{marker}\"\n\
+         slots = [\"{marker}\"]\n\
+         from = \"{marker}\"\n\
+         \n\
+         [ranges.{marker}]\n\
+         pool = \"ports\"\n\
+         slots = [\"a\"]\n",
+        marker = MARKER.replace('-', "_").to_uppercase(),
+    );
+    let marker = MARKER.replace('-', "_").to_uppercase();
+    let repo = repo_with(&home, "bad-ranges", &toml);
+    let out = run(&home, &repo, &["project", "--json"]);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    let value = envelope(&out);
+    assert_eq!(value["error"]["code"], json!("config_invalid"), "{value}");
+    let problems: Vec<(i64, String)> = value["error"]["details"]["problems"]
+        .as_array()
+        .expect("problems")
+        .iter()
+        .map(|p| {
+            (
+                p["line"].as_i64().unwrap(),
+                p["message"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        problems,
+        vec![
+            (2, "ranges.metro.pool: not a pool name".to_owned()),
+            (3, "ranges.metro.slots[0]: not a slot name".to_owned()),
+            (
+                4,
+                "ranges.metro: unknown key `from` (a range names only its pool and slots; pools \
+                 are defined by a person)"
+                    .to_owned()
+            ),
+            (
+                6,
+                "invalid range name (1 to 32 lowercase letters, digits, - or _, starting with a \
+                 letter)"
+                    .to_owned()
+            ),
+        ],
+        "{value}"
+    );
+    let all = format!("{}{}", stdout(&out), stderr(&out));
+    assert!(!all.contains(&marker), "{all}");
 }
 
 const ANDROID_DEVICE: &str = "device:android:SERIAL0001";

@@ -15,6 +15,21 @@ prefix_rule(
     justification = "hostler reaches its per-user service over a Unix socket the sandbox blocks",
 )
 prefix_rule(
+    pattern = ["hostler", "ranges"],
+    decision = "allow",
+    justification = "hostler reaches its per-user service over a Unix socket the sandbox blocks",
+)
+prefix_rule(
+    pattern = ["hostler", "ranges", ["reassign", "pool", "import"]],
+    decision = "prompt",
+    justification = "this changes allocations, pools or imports a manifest: the operator decides",
+)
+prefix_rule(
+    pattern = ["hostler", "workspace", ["forget", "prune"]],
+    decision = "prompt",
+    justification = "this forgets a workspace: the operator decides",
+)
+prefix_rule(
     pattern = ["hostler", "service", ["status", "start"]],
     decision = "allow",
     justification = "hostler reaches its per-user service over a Unix socket the sandbox blocks",

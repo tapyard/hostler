@@ -6,6 +6,13 @@
 //! heavy lock and never held across a secrets call or the KDF.
 
 mod seize;
+// P8a H2: workspace.lookup, workspace.forget and workspace.prune.
+mod workspaces;
+
+pub use workspaces::{
+    AnswerLimits, forget_workspace, identify_checkout, lookup_workspace, prune_workspaces,
+    prune_workspaces_by,
+};
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -84,6 +91,8 @@ pub struct ClaimsEngine {
     /// as at start (`DeviceEnd::at_start`, seq 1). Written only by `end_claims` (P3-16) and
     /// `forget_device_end` (L54).
     device_ends: HashMap<ResourceId, DeviceEnd>,
+    /// P8a H2-8: how large a forget's or a prune's answer may grow before it refuses.
+    workspace_answer: workspaces::AnswerLimits,
 }
 
 /// The catalogs' resources and the foreign sources' claims, collected together. The tick and
@@ -287,7 +296,8 @@ fn path_probe_every() -> std::time::Duration {
 
 /// `Gone` only for "not found" under a parent that exists — on Unix, on the device the checkout
 /// root had at its last resolve (T5-R4: a Linux mount point stays as an empty directory after an
-/// unmount, and a checkout may itself be a mount root); anything else is `Unknown`.
+/// unmount, and a checkout may itself be a mount root); anything else is `Unknown`, a dangling
+/// leaf symlink included (P8a H1a-5: a link whose target is unreachable is no proof of removal).
 /// Debug builds: `HOSTLER_TEST_PATH_PROBE_BLOCK=<text>` makes a probe of a path containing it
 /// hang for an hour, like a dead network mount.
 fn probe_path(path: &str, dev: Option<u64>) -> PathState {
@@ -302,6 +312,12 @@ fn probe_path(path: &str, dev: Option<u64>) -> PathState {
     match std::fs::metadata(path) {
         Ok(_) => PathState::Exists,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            // H1a-2-1: only an explicit "not found" for the leaf itself counts; a link that is
+            // there, or a lookup that fails some other way, proves nothing.
+            match std::fs::symlink_metadata(path) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                _ => return PathState::Unknown,
+            }
             match path.parent().map(std::fs::metadata) {
                 Some(Ok(parent)) if parent.is_dir() && same_device(&parent, dev) => PathState::Gone,
                 _ => PathState::Unknown,
@@ -309,6 +325,34 @@ fn probe_path(path: &str, dev: Option<u64>) -> PathState {
         }
         Err(_) => PathState::Unknown,
     }
+}
+
+/// P8a (H1a-5, H1a-6): the one test that a workspace's checkout is **gone**, for
+/// `workspace.forget`'s person decision and H2's forget and prune. It is `probe_path`'s
+/// positive evidence (a missing leaf under an accessible parent, on the recorded `root_dev` where
+/// there is one), run on its own thread off the runtime and the claims lock, bounded by
+/// `CHECKOUT_LIMIT`. A probe past the bound, or one of a path whose earlier probe still hangs, is
+/// `Unknown`. Only `Gone` lets an agent forget; everything else needs a person, and prune skips
+/// it.
+pub async fn probe_checkout(path: &str, root_dev: Option<u64>) -> PathState {
+    let probed = path.to_owned();
+    bounded_state(off_lock(path, CHECKOUT_LIMIT, move || probe_path(&probed, root_dev)).await)
+}
+
+/// A bounded probe's answer: none (slow, hung or failed) counts as `Unknown`.
+fn bounded_state(answer: Option<PathState>) -> PathState {
+    answer.unwrap_or(PathState::Unknown)
+}
+
+/// P8a H1a-4: what a `workspace.forget` target names, read before the person decision.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ForgetTarget {
+    /// The path the person decision probes: the registered row's, or the absolute path given.
+    pub path: String,
+    /// The row's recorded checkout device (Unix), for `probe_checkout`.
+    pub root_dev: Option<u64>,
+    /// The registered workspace, when the target names one.
+    pub workspace_id: Option<String>,
 }
 
 /// Whether the parent directory is on the checkout root's recorded device (Unix). Without a
@@ -615,6 +659,9 @@ struct Resolved {
     /// The id file's id, and its row's path and git dir as read (T5-R1).
     file_id: Option<String>,
     row_was: Option<(String, String)>,
+    /// P8a: the id file names a forgotten workspace. The checkout is identified as if it had no
+    /// id file, gets a new id, and its id file is rewritten (P-20).
+    forgotten_id: Option<String>,
 }
 
 /// How many times `workspace.resolve` redoes its decision when another copy changed the row.
@@ -872,6 +919,8 @@ pub async fn resolve_workspace(
                 row
             });
             let known = |id: &str| row.clone().filter(|r| r.id == id);
+            // A forgotten id is no identity: the checkout is new (P8a, P-20).
+            let f = f.filter(|_| res.forgotten_id.is_none());
             workspace::identify(
                 f.as_ref(),
                 &p.root,
@@ -962,6 +1011,7 @@ impl ClaimsEngine {
             paths_probe: PathProbe::default(),
             path_gone_since: HashMap::new(),
             device_ends: HashMap::new(),
+            workspace_answer: workspaces::AnswerLimits::default(),
         }
     }
 
@@ -1189,6 +1239,12 @@ impl ClaimsEngine {
         file: Option<&workspace::IdFile>,
     ) -> Result<Resolved, HostlerError> {
         let now = self.now();
+        // P8a: a forgotten id never comes back (P-20).
+        let forgotten_id = match file {
+            Some(f) if self.store.is_forgotten(&f.id).map_err(internal)? => Some(f.id.clone()),
+            _ => None,
+        };
+        let file = file.filter(|_| forgotten_id.is_none());
         let identity = prep.identity.clone();
         let old_path = |dir: &str| {
             let dir = dir.to_owned();
@@ -1244,6 +1300,7 @@ impl ClaimsEngine {
             row_project_dir,
             file_id: file.map(|f| f.id.clone()),
             row_was,
+            forgotten_id,
         })
     }
 
@@ -1276,7 +1333,7 @@ impl ClaimsEngine {
             }
         }
         let now = self.now();
-        let (id, outcome, repoint_from) = match identification {
+        let (id, mut outcome, repoint_from) = match identification {
             Identification::Keep {
                 id,
                 outcome,
@@ -1285,8 +1342,21 @@ impl ClaimsEngine {
             Identification::New { id, outcome } => (id.clone(), *outcome, None),
             Identification::Refused(e) => return Err(e.clone()),
         };
+        // P8a: an id forgotten since `resolve_step` read it is never recorded again; the
+        // decision is redone, and then gives a new id.
+        if self.store.is_forgotten(&id).map_err(internal)? {
+            return Ok(None);
+        }
         let (mut project_id, mut repointed, mut note) =
             (resolved.project_id, resolved.repointed, resolved.note);
+        if let Some(old) = &resolved.forgotten_id {
+            outcome = WorkspaceOutcome::Reidentified;
+            let forgotten = format!("its old workspace id {old} was forgotten; it has a new id");
+            note = Some(match note {
+                Some(note) => format!("{note}; {forgotten}"),
+                None => forgotten,
+            });
+        }
         if let Some(old) = repoint_from {
             if self
                 .store
@@ -1425,6 +1495,42 @@ impl ClaimsEngine {
                 at_ms: self.now(),
                 as_of_seq: 0,
             });
+    }
+
+    /// P8a H1a-4: resolves a `workspace.forget` target. An absolute path names the row registered
+    /// at it (or none: an unregistered path, still probed for the person decision); anything else
+    /// must be a registered id. A relative path, an unknown id, or a path two rows share is
+    /// refused with `bad_request`. H2 revalidates the row inside its transaction.
+    pub fn forget_target(&self, target: &str) -> Result<ForgetTarget, HostlerError> {
+        let rows = self.store.workspaces().map_err(internal)?;
+        let of = |row: &crate::store::WorkspaceRow| ForgetTarget {
+            path: row.path.clone(),
+            root_dev: row.root_dev,
+            workspace_id: Some(row.id.clone()),
+        };
+        if Path::new(target).is_absolute() {
+            let at: Vec<_> = rows.iter().filter(|r| r.path == target).collect();
+            return match at.as_slice() {
+                [] => Ok(ForgetTarget {
+                    path: target.to_owned(),
+                    root_dev: None,
+                    workspace_id: None,
+                }),
+                [row] => Ok(of(row)),
+                several => Err(bad_request(format!(
+                    "{} workspaces are registered at {target}; name one by its id: hostler \
+                     workspace list --json",
+                    several.len()
+                ))),
+            };
+        }
+        match rows.iter().find(|r| r.id == target) {
+            Some(row) => Ok(of(row)),
+            None => Err(bad_request(format!(
+                "{target} is neither an absolute path nor a registered workspace id; see: \
+                 hostler workspace list --json"
+            ))),
+        }
     }
 
     pub fn workspaces(&self) -> Result<Vec<WorkspaceInfo>, HostlerError> {
@@ -4247,6 +4353,87 @@ mod tests {
         );
         // On its own device the same removal is gone.
         assert_eq!(probe_path(&row.path, Some(dev)), PathState::Gone);
+    }
+
+    /// P8a H1a-5: `probe_checkout`, the shared Gone test of forget and prune, gives `Gone`
+    /// only for a missing leaf under an accessible parent on the recorded device. A missing
+    /// parent, a file as an ancestor, another device and a dangling leaf symlink are `Unknown`.
+    #[tokio::test]
+    async fn probe_checkout_needs_positive_evidence_of_removal() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("checkout");
+        std::fs::create_dir(&root).unwrap();
+        let text = |p: &std::path::Path| p.display().to_string();
+        assert_eq!(probe_checkout(&text(&root), None).await, PathState::Exists);
+        let gone = dir.path().join("gone");
+        assert_eq!(probe_checkout(&text(&gone), None).await, PathState::Gone);
+        assert_eq!(
+            probe_checkout(&text(&gone.join("deeper")), None).await,
+            PathState::Unknown,
+            "a missing parent (an unmounted volume) is no proof"
+        );
+        let file = dir.path().join("file");
+        std::fs::write(&file, "x").unwrap();
+        assert_eq!(
+            probe_checkout(&text(&file.join("child")), None).await,
+            PathState::Unknown,
+            "a file as an ancestor"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let dev = std::fs::metadata(dir.path()).unwrap().dev();
+            assert_eq!(
+                probe_checkout(&text(&gone), Some(dev)).await,
+                PathState::Gone
+            );
+            assert_eq!(
+                probe_checkout(&text(&gone), Some(dev + 1)).await,
+                PathState::Unknown,
+                "the parent is on another device than the checkout was"
+            );
+            let link = dir.path().join("link");
+            std::os::unix::fs::symlink(dir.path().join("nowhere"), &link).unwrap();
+            assert_eq!(
+                probe_checkout(&text(&link), None).await,
+                PathState::Unknown,
+                "a dangling leaf symlink"
+            );
+        }
+    }
+
+    /// P8a H1a-6: a probe that does not answer within its bound (or panicked, or whose earlier
+    /// probe still hangs) is `Unknown`, so a person decides. The hung probe itself is tested
+    /// against the real service (`tests/contract_person_flags.rs`).
+    #[test]
+    fn a_slow_checkout_probe_is_unknown() {
+        assert_eq!(bounded_state(None), PathState::Unknown);
+        assert_eq!(bounded_state(Some(PathState::Gone)), PathState::Gone);
+        assert_eq!(bounded_state(Some(PathState::Exists)), PathState::Exists);
+    }
+
+    /// P8a H1a-4: a forget target is an absolute path or a registered id; anything else is
+    /// refused before any person decision.
+    #[test]
+    fn forget_targets_are_absolute_paths_or_known_ids() {
+        let w = world(0);
+        let a = w.workspace("a");
+        let row = w.engine.store.workspace(&a).unwrap().unwrap();
+        let by_id = w.engine.forget_target(&a).unwrap();
+        assert_eq!(by_id.path, row.path);
+        assert_eq!(by_id.root_dev, row.root_dev);
+        assert_eq!(by_id.workspace_id.as_deref(), Some(a.as_str()));
+        assert_eq!(w.engine.forget_target(&row.path).unwrap(), by_id);
+        let elsewhere = w.dir.path().join("unregistered").display().to_string();
+        let unregistered = w.engine.forget_target(&elsewhere).unwrap();
+        assert_eq!(
+            (unregistered.path.as_str(), unregistered.workspace_id),
+            (elsewhere.as_str(), None)
+        );
+        for bad in ["a", "./a", "ws-unknown", ""] {
+            let e = w.engine.forget_target(bad).unwrap_err();
+            assert_eq!(e.code, ErrorCode::BadRequest, "{bad:?}");
+        }
     }
 
     /// T6-R2-5: a row without a recorded device follows the parent rule (gone when its parent

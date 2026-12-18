@@ -3,13 +3,19 @@
 mod account_requests;
 mod claims;
 mod devices;
+mod listing;
+mod ranges;
 mod schema;
 mod secrets;
 mod workspaces;
 
 pub use claims::{ClaimRow, PendingRow};
 pub use devices::{DeviceRow, DeviceSeen, SerialSeen};
-pub use workspaces::{ProjectResolution, WorkspaceRow};
+pub use ranges::{PoolChange, manifest_sha256};
+/// For `workspace forget` (H2) and `workspace.list`'s join (H1c), inside their own transactions.
+#[allow(unused_imports)]
+pub(crate) use ranges::{allocations_in as range_allocations_in, release_workspace_ranges};
+pub use workspaces::{ForgetCommit, ForgetStored, ProjectResolution, WorkspaceRow};
 
 use std::path::Path;
 use std::time::Duration;
@@ -609,7 +615,8 @@ mod tests {
         };
         let message = format!("{err:#}");
         assert!(
-            message.contains("version 99") && message.contains("version 6"),
+            message.contains("version 99")
+                && message.contains(&format!("version {}", crate::store::schema::SCHEMA_VERSION)),
             "unexpected error: {message}"
         );
     }

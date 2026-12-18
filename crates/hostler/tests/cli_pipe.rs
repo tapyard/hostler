@@ -87,9 +87,14 @@ impl Lab {
             stderr(&started)
         );
         until("the fake phone to be seen", || {
-            let snapshot: hostler::contract::devices::DevicesSnapshot =
-                serde_json::from_value(home.call(Request::DevicesList { all: true }).unwrap())
-                    .unwrap();
+            let snapshot: hostler::contract::devices::DevicesSnapshot = serde_json::from_value(
+                home.call(Request::DevicesList {
+                    all: true,
+                    workspace_id: None,
+                })
+                .unwrap(),
+            )
+            .unwrap();
             !snapshot.devices.is_empty()
         });
 

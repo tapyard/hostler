@@ -46,6 +46,9 @@ pub(crate) const DEVICE_PERSON_ONLY: &str = "For a physical device a person runs
 type its model); an agent asks the operator. Agents may add, rename and remove emulators and \
 simulators themselves.";
 
+/// P8a: said under the device lines while `HOSTLER_VIRTUAL_ONLY=1` is set for the service.
+pub(crate) const VIRTUAL_ONLY_LINE: &str = "virtual-only discovery: physical devices are not read";
+
 #[derive(Debug, Args)]
 pub struct DevicesArgs {
     #[command(subcommand)]
@@ -182,7 +185,7 @@ pub fn main(args: DevicesArgs) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    runtime.block_on(async {
+    let code = runtime.block_on(async {
         match args.command {
             DevicesCommand::List { all, json } => list(all, json).await,
             DevicesCommand::Show { device, json } => show(device, json).await,
@@ -220,7 +223,10 @@ pub fn main(args: DevicesArgs) -> ExitCode {
                 json,
             } => tools(detect, adb, agent_device, node, json).await,
         }
-    })
+    });
+    // H1c-9: an optional read left on a blocking worker (a stuck checkout) never holds the exit.
+    runtime.shutdown_background();
+    code
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -359,15 +365,30 @@ async fn connect() -> Result<Client, Failure> {
 // ---------------------------------------------------------------------------------------------
 // The commands
 
+/// This checkout's workspace id for a device standing (P8a), from `workspace.lookup`: never
+/// registers the checkout, never a raw id read from the id file, never dependent on
+/// `hostler.toml` (H1c-9). `None` outside a checkout, for an unregistered, copied or forgotten
+/// one, or when the lookup fails or is slow (the read goes on without a standing).
+async fn this_workspace_id() -> Option<String> {
+    crate::cli::workspace::lookup_here_bounded()
+        .await
+        .map(|(_, w)| w.id)
+}
+
 async fn list(all: bool, json: bool) -> ExitCode {
     let result: Result<(DevicesSnapshot, Option<ClaimsSnapshot>), Failure> = async {
+        let workspace_id = this_workspace_id().await;
         if json {
             // The contract's snapshot for exactly the `all` asked for.
-            let snapshot = output::call(Request::DevicesList { all }).await?;
+            let snapshot = output::call(Request::DevicesList { all, workspace_id }).await?;
             return Ok((snapshot, None));
         }
         // The human view asks for everything: it filters, and it counts the transports it hides.
-        let snapshot = output::call(Request::DevicesList { all: true }).await?;
+        let snapshot = output::call(Request::DevicesList {
+            all: true,
+            workspace_id,
+        })
+        .await?;
         let claims = output::call(Request::ClaimsSnapshot).await?;
         Ok((snapshot, Some(claims)))
     }
@@ -387,15 +408,17 @@ async fn list(all: bool, json: bool) -> ExitCode {
 
 async fn show(device: String, json: bool) -> ExitCode {
     let result: Result<DeviceDetail, Failure> = async {
+        let workspace_id = this_workspace_id().await;
         output::call(Request::DevicesShow {
             device,
             fresh_sessions: false,
+            workspace_id,
         })
         .await
         .map_err(Failure::from)
     }
     .await;
-    let ours = ThisProject::load();
+    let ours = ThisProject::load_bounded().await;
     match result {
         Ok(detail) => {
             if json {
@@ -420,6 +443,7 @@ async fn add(device: String, alias: Option<String>, json: bool) -> ExitCode {
         let detail: DeviceDetail = output::call(Request::DevicesShow {
             device: device.clone(),
             fresh_sessions: false,
+            workspace_id: None,
         })
         .await?;
         let person = match detail.info.kind {
@@ -461,6 +485,7 @@ async fn rename(device: String, alias: String, json: bool) -> ExitCode {
         let detail: DeviceDetail = output::call(Request::DevicesShow {
             device: device.clone(),
             fresh_sessions: false,
+            workspace_id: None,
         })
         .await?;
         let person = match detail.info.kind {
@@ -518,6 +543,7 @@ async fn remove(device: String, json: bool) -> ExitCode {
         let detail: DeviceDetail = output::call(Request::DevicesShow {
             device: device.clone(),
             fresh_sessions: false,
+            workspace_id: None,
         })
         .await?;
         let person = match detail.info.kind {
@@ -628,7 +654,7 @@ async fn installs(
         Ok(output::call(Request::DevicesInstalls { device, query }).await?)
     }
     .await;
-    let ours = ThisProject::load();
+    let ours = ThisProject::load_bounded().await;
     match result {
         Ok(events) => {
             if json {
@@ -651,9 +677,14 @@ async fn forget_sessions(alias: String, json: bool) -> ExitCode {
         let detail: DeviceDetail = output::call(Request::DevicesShow {
             device: alias.clone(),
             fresh_sessions: false,
+            workspace_id: None,
         })
         .await?;
-        let snapshot: DevicesSnapshot = output::call(Request::DevicesList { all: true }).await?;
+        let snapshot: DevicesSnapshot = output::call(Request::DevicesList {
+            all: true,
+            workspace_id: None,
+        })
+        .await?;
         let tools = &snapshot.tools;
         // The service's own refusals, before a prompt nobody should answer.
         if tools.sessions_reason.is_none() {
@@ -708,8 +739,11 @@ async fn tools(
     let result: Result<ToolStatus, Failure> = async {
         // A read: never rewrite the settings (P3bT6-3).
         if !detect && adb.is_none() && agent_device.is_none() && node.is_none() {
-            let snapshot: DevicesSnapshot =
-                output::call(Request::DevicesList { all: false }).await?;
+            let snapshot: DevicesSnapshot = output::call(Request::DevicesList {
+                all: false,
+                workspace_id: None,
+            })
+            .await?;
             return Ok(snapshot.tools);
         }
         let registry = if detect || agent_device.is_some() {
@@ -796,7 +830,7 @@ async fn tools(
 }
 
 /// The recovery Task 2's `ToolMissing` uses for agent-device.
-const AGENT_DEVICE_FIX: &str = "install it globally (npm i -g agent-device@0.21.36), or point at \
+const AGENT_DEVICE_FIX: &str = "install it globally (npm i -g agent-device@0.21.46), or point at \
 a project's copy: hostler devices tools --agent-device \
 <checkout>/node_modules/agent-device/bin/agent-device.mjs";
 
@@ -841,6 +875,20 @@ struct ThisProject {
 }
 
 impl ThisProject {
+    /// `load`, bounded (H1c-9): a `hostler.toml` that cannot be read in time (a FIFO, a dead
+    /// mount) marks nothing; the runtime is shut down in the background, so it never holds the
+    /// exit.
+    async fn load_bounded() -> ThisProject {
+        let read = tokio::task::spawn_blocking(ThisProject::load);
+        match tokio::time::timeout(crate::cli::workspace::CHECKOUT_BOUND, read).await {
+            Ok(Ok(ours)) => ours,
+            _ => ThisProject {
+                android: BTreeSet::new(),
+                ios: BTreeSet::new(),
+            },
+        }
+    }
+
     fn load() -> ThisProject {
         let mut ours = ThisProject {
             android: BTreeSet::new(),
@@ -1105,6 +1153,9 @@ fn print_list(snapshot: &DevicesSnapshot, claims: &ClaimsSnapshot, all: bool) {
 /// Tool problems and the sessions that map to no device, each once (9b copies the unmapped ones
 /// into `tools.problems` too).
 pub(crate) fn print_problems(snapshot: &DevicesSnapshot) {
+    if snapshot.tools.virtual_only {
+        outln!("{VIRTUAL_ONLY_LINE}");
+    }
     for line in problem_lines(snapshot) {
         outln!("{line}");
     }

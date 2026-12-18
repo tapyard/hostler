@@ -32,7 +32,8 @@ start the service).
   even when it is invalid. The proposal carries the detected app ids under `[apps]`, one secret per
   distinct name of the value files and the templates (sorted; the purpose is the template's
   comment above the name, else a TODO; no `env`, the name is the variable), the toolchain's heavy
-  commands under `[heavy]`, and the agent docs under `[agents] docs`. Nothing commits.
+  commands under `[heavy]` (a React Native project includes `android/gradlew`), and the agent docs
+  under `[agents] docs`. Init never proposes `[ranges]`: a project adds its own. Nothing commits.
 - **The hostler block in the agent docs**, between its markers:
   `<!-- hostler:begin -->` … `<!-- hostler:end -->`. It goes into the files of `[agents] docs`, by
   default `AGENTS.md`, which is created when missing. The block is appended after one blank line,
@@ -48,8 +49,10 @@ The block is short (at most 25 lines) and holds only placeholders:
 - the heavy-build line, with this project's listed commands. With a Gradle wrapper (`./gradlew`
   or `gradlew.bat`) among them it reads `hostler run --heavy=gradle -- ./gradlew <task>`, else
   `hostler run --heavy -- <cmd>`;
-- the device line: `hostler run --device <alias|auto:android> -- <cmd>` with `adb install <apk>`
-  as the example, and the hold with its selector, `hostler hold device <alias|auto:android>`.
+- the device line: a named emulator or simulator alias, `hostler run --device <emulator-alias>
+  -- <cmd>` with `adb install <apk>` as the example, and the hold `hostler hold device
+  <emulator-alias>`. A physical phone is the operator's choice; an agent never uses `auto` or a
+  physical alias.
   What builds with Gradle on a device queues as a heavy build too, so the line adds it as a whole
   command: in a React Native project
   `hostler run --heavy=gradle --device <alias> -- sh -c 'npx react-native run-android --device "$ANDROID_SERIAL" --no-packager'`
@@ -57,6 +60,8 @@ The block is short (at most 25 lines) and holds only placeholders:
   `hostler run --heavy=gradle --device <alias> -- ./gradlew installDebug`, and both when both
   apply. The React Native line names the device itself because the React Native CLI does not
   read `ANDROID_SERIAL` (see `hostler guide devices`);
+- a ranges line when `hostler.toml` declares `[ranges]`: `hostler ranges` reads this checkout's
+  values, `hostler ranges ensure` allocates them, and hostler never writes the project's files;
 - the secret line and the screen line;
 - the force rule, word for word: An agent uses --force only with the operator's explicit
   permission.
@@ -184,6 +189,9 @@ Every step has a stable id, its text, and, when a command exists, the exact comm
     `init.secrets.import.main-checkout.<env file>` (`hostler secret import <path> --delete`);
   - `init.secrets.share.<NAME>` and `init.secrets.share.unknown` (the share step above);
   - `init.accounts.<NAME>` (`hostler account set`, one `--field` at a time);
+  - `init.ranges.ports` (`hostler ranges pool set ports <A-B>`): a project that declares
+    `[ranges]` on a machine with no `ports` pool; pools are a person's and there is no default
+    ports pool;
   - `init.devices` (a person registers this project's physical phones);
   - `init.sandbox` (both agent clients' sandbox settings, printed, and written by neither).
 

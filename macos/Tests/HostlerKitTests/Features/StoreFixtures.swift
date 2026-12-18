@@ -60,7 +60,7 @@ enum Mk {
     }
 
     static let tools = ToolStatus(adbState: .ours, xcrun: true, agentDeviceInUse: false,
-                                  sessionsKnown: true, problems: [])
+                                  sessionsKnown: true, problems: [], virtualOnly: false)
 
     static func devices(seq: UInt64, _ devices: [DeviceInfo] = []) -> DevicesSnapshot {
         DevicesSnapshot(devices: devices, unidentified: [], unmappedSessions: [], tools: tools,
@@ -73,7 +73,7 @@ enum Mk {
                    kind: kind, registered: registered, aliasByPerson: false, model: "Pixel \(id)",
                    connected: connected, ready: connected, transports: [], bootedByHostler: false,
                    shuttingDown: false, removing: false, sessions: sessions, checkingSessions: false,
-                   firstSeenMs: now, lastSeenMs: now)
+                   firstSeenMs: now, lastSeenMs: now, endpoints: [])
     }
 
     static func session(_ name: String, path: String, workspaceId: String? = nil) -> AgentDeviceSession {

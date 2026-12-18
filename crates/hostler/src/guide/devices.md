@@ -32,7 +32,7 @@ The values it recorded are printed on stderr (`[hostler] recorded agent-device: 
 
 `--adb PATH`, `--agent-device PATH` and `--node PATH` override the search; relative paths are made
 absolute first. An `--agent-device` path that does not lead to the package script is refused
-(exit 2) with the fix: `install it globally (npm i -g agent-device@0.21.36), or point at a project's
+(exit 2) with the fix: `install it globally (npm i -g agent-device@0.21.46), or point at a project's
 copy: hostler devices tools --agent-device
 <checkout>/node_modules/agent-device/bin/agent-device.mjs`. A project-local copy needs that explicit
 flag and prints `[hostler] warning: this path goes away with its checkout`; the warning is not
@@ -48,14 +48,14 @@ the install/path fix above for agent-device.
 ```sh
 hostler devices list                    # registered devices and new physical ones
 hostler devices list --all              # also unregistered AVDs/simulators and unidentified transports
-hostler devices show pixel-9            # facts, apps, sessions, forget records
+hostler devices show pixel-9-emu            # facts, apps, sessions, forget records
 hostler devices add SERIAL0001          # a person; types the model
 hostler devices add Pixel_9 --alias avd-9
-hostler devices rename pixel-9 left
-hostler devices note pixel-9 "screen locked"
-hostler devices remove pixel-9
-hostler devices reserve pixel-9         # this workspace, across days
-hostler devices unreserve pixel-9
+hostler devices rename pixel-9-emu left
+hostler devices note pixel-9-emu "screen locked"
+hostler devices remove pixel-9-emu
+hostler devices reserve pixel-9-emu         # this workspace, across days
+hostler devices unreserve pixel-9-emu
 hostler devices installs --since 1d
 ```
 
@@ -104,11 +104,16 @@ reservation before the first free device.
 Take a device for one command, or keep it:
 
 ```sh
-hostler run --device pixel-9 -- ./gradlew connectedAndroidTest
-hostler run --device auto:android -- adb shell getprop ro.product.model
-hostler hold device pixel-9             # keep it after the command; TTL 30 minutes
-hostler hold device auto:ios:simulator --boot
+hostler run --heavy=gradle --device pixel-9-emu -- ./gradlew connectedAndroidTest
+hostler run --device pixel-9-emu -- adb shell getprop ro.product.model
+hostler hold device pixel-9-emu             # keep it after the command; TTL 30 minutes
+hostler hold device iphone-air-sim --boot
 ```
+
+For an agent's device actions, use a **named emulator or simulator alias** (for example
+`pixel-9-emu` for an AVD or `iphone-air-sim` for a simulator) — never a physical phone's alias
+and never `auto`. Physical phones and `auto` selection are the operator's choice; keep them to
+reference, not to runnable agent commands.
 
 `--device` takes an alias or id, or `auto`, `auto:<platform>`, `auto:<platform>:<kind>`:
 
@@ -150,13 +155,13 @@ name.
 Every `run --device` ends with one device line:
 
 ```
-[hostler] device pixel-9: released; free.
-[hostler] device pixel-9: released; still reserved by this workspace (hostler devices unreserve pixel-9 frees it).
-[hostler] device pixel-9: released; this workspace's run c2 still uses it.
-[hostler] device pixel-9: still held by your hold h1 until 14:30; hostler release h1 frees it.
-[hostler] device pixel-9: taken over by /work/b while the command ran.
-[hostler] device pixel-9: held by the enclosing run.
-[hostler] device pixel-9: shut down in 2 min unless claimed (hostler booted it).
+[hostler] device pixel-9-emu: released; free.
+[hostler] device pixel-9-emu: released; still reserved by this workspace (hostler devices unreserve pixel-9-emu frees it).
+[hostler] device pixel-9-emu: released; this workspace's run c2 still uses it.
+[hostler] device pixel-9-emu: still held by your hold h1 until 14:30; hostler release h1 frees it.
+[hostler] device pixel-9-emu: taken over by /work/b while the command ran.
+[hostler] device pixel-9-emu: held by the enclosing run.
+[hostler] device pixel-9-emu: shut down in 2 min unless claimed (hostler booted it).
 ```
 
 A hostler-booted emulator or simulator is shut down **2 minutes after its last claim and session**,
@@ -173,19 +178,23 @@ An AGP instrumented test runs on one device: the one `ANDROID_SERIAL` names. hos
 variable to the claimed device's transport, and AGP filters to it — it does not fall back to
 another attached device.
 
-For a test on a physical phone:
+For an AGP device test on a registered emulator:
 
 ```sh
-hostler run --heavy=gradle --device auto:android:physical -- \
+hostler run --heavy=gradle --device pixel-9-emu -- \
   ./gradlew :<module>:connectedAndroidTest
 ```
 
 For a Kotlin Multiplatform device test on a registered emulator:
 
 ```sh
-hostler run --heavy=gradle --device auto:android:emulator --boot -- \
+hostler run --heavy=gradle --device pixel-9-emu --boot -- \
   ./gradlew :<module>:connectedAndroidDeviceTest
 ```
+
+Physical phones and `auto` selectors are reference only and the operator's choice: an agent
+names an emulator or simulator alias (such as `pixel-9-emu` or `iphone-air-sim`) for a device
+action, and never runs a test or adb command on an unnamed or physical target.
 
 With `--heavy`, the device is claimed first and stays yours while the run waits for the heavy
 slot, up to the heavy default (60 minutes unless `--max-wait` or `$HOSTLER_HEAVY_MAX_WAIT` says
@@ -203,61 +212,204 @@ uninstall, clear or change your app or its data. Because the test package comes 
 hostler's snapshots at the claim's start and end, **a device test's install and uninstall do not
 appear in `devices installs`**.
 
-### React Native
+## React Native guidance and documented limits
 
-The React Native CLI does not read `ANDROID_SERIAL`. Without its own `--device` it runs `adb
-reverse` and starts the app on every attached device, so pass the lease's serial explicitly, and
-`--no-packager` so it does not open a window for Metro. Start Metro separately (`npx react-native
-start`). The single quotes keep your shell from expanding `$ANDROID_SERIAL` before hostler sets it:
+The React Native CLI does not read `ANDROID_SERIAL`. Without an explicit `--device` it runs
+`adb reverse` and starts the app on **every attached device**, so always name the one target,
+add `--no-packager` so it does not open a window for Metro, and start Metro separately
+(`npx react-native start`).
+
+### Device work with fixed argv runs under `hostler run --device`
+
+**Device work with fixed argv runs under `hostler run --device <alias> -- <cmd>`.** A device
+operation whose command line is fixed (no typed text) runs under it. The lease records the run's
+process group, and a
+takeover stops that group and verifies it gone — SIGTERM, then SIGKILL of the recorded group,
+which is the old tooling's escalation too. A nested heavy run is its own group, so the device
+operation stays in the outer `hostler run --device` while the build runs through
+`hostler run --heavy=<kind>`.
+
+### Typed text never goes through `hostler run`
+
+**Typed text never goes through `hostler run`.** `run` records its command line in history,
+status and the logs. A command that carries text a
+person or agent typed — agent-device `fill`, `type`, batch data — never goes through
+`hostler run`. Take `hostler hold device … --while-parent --json` and spawn the tool yourself.
+A takeover then stops only the bound process (and closes published agent-device sessions), not a
+whole run group.
+
+### The build and the install are separate steps
+
+**The build and the install are separate steps.** Re-read the device's current transport with
+`hostler devices show --json <alias>` immediately
+before each device action inside the claim. A transport resolved before a long heavy wait may be
+stale: USB can become Wi-Fi, or an emulator port can be reused. Run the build and the install as
+separate steps, and check the transport and hardware identity again before each one.
+
+### Android example
+
+The outer command `hostler run --device pixel-9-emu -- <driver>` holds the named emulator and
+runs a small driver (with `--boot` for a stopped emulator; the driver checks the lease's serial is
+an `emulator-<n>` transport of kind emulator). The build runs alone in the heavy queue, and the
+install is a separate step that re-reads the device's current transport first:
 
 ```sh
-hostler run --heavy=gradle --device <alias> -- \
-  sh -c 'npx react-native run-android --device "$ANDROID_SERIAL" --no-packager'
+hostler run --device pixel-9-emu --boot -- <driver>
 ```
 
-On a simulator, `run-ios` opens Simulator.app on the screen. Either hold the screen first
-(`hostler hold screen`), or build with `xcodebuild` and install with `simctl`, which open no
-window:
+Inside the driver:
 
 ```sh
-hostler run --heavy --device <alias> --boot -- sh -c \
+# 1. build only, in the heavy slot (the Metro port is baked into the debug build)
+hostler run --heavy=android-build -- npx react-native build-android --mode <mode> --active-arch-only --extra-params "-PreactNativeDevServerPort=<port>"
+# 2. re-read the current transport in a fresh run --device (it joins this workspace's lease),
+#    and install the APK the build wrote without rebuilding
+hostler run --device pixel-9-emu -- sh -c 'npx react-native run-android --device "$ANDROID_SERIAL" --binary-path <apk> --port <port> --no-packager'
+```
+
+`<serial>` is the fresh `ANDROID_SERIAL` set inside the second `hostler run --device
+pixel-9-emu`; if the driver reads the transport itself, it uses `hostler devices show --json
+pixel-9-emu` immediately before the install. `--device` names the one target.
+`--active-arch-only` builds only the
+emulator's ABI. `--port` and
+`-PreactNativeDevServerPort=<port>` are the checkout's `looky` port from its `metro` range
+(`hostler guide ranges`). `<apk>` is the APK the build wrote
+(`android/app/build/outputs/apk/<mode>/app-<mode>.apk`). `--binary-path` makes `run-android`
+skip the build and only install and launch. The install and launch are attributed to the outer
+lease in `hostler devices installs`; the heavy slot ends when `build-android` exits, and the
+lease ends with the driver. Ctrl+C reaches the nested runs, and a takeover of the outer lease
+stops the driver's group, the nested heavy run included, before it is granted.
+
+An install replaces another checkout's Debug build of the same package on that device, and with
+it the Metro port baked into that build: the other checkout must rebuild or reassign to get its
+port back.
+
+### E2E runs
+
+Set `E2E_TELEMETRY_DISABLED=1` for scratch, test and CI runs: e2e 0.26 sends anonymous usage
+telemetry by default (`E2E_TELEMETRY_DISABLED=1 npx e2e run`). The e2e provider
+(`hostler hold device … --distinct --while-parent --json`) is documented in
+`integrations/e2e/README.md`.
+
+### The simulator: no Simulator.app window
+
+Build with `xcodebuild` in the heavy queue under a `hostler run --device iphone-air-sim --boot`
+lease, then install and launch in a second `hostler run --device iphone-air-sim`; both open no
+Simulator.app window and use the fresh `$HOSTLER_DEVICE_UDID`:
+
+```sh
+hostler run --heavy=ios-build --device iphone-air-sim --boot -- sh -c \
   'xcodebuild -workspace ios/<App>.xcworkspace -scheme <App> -destination "id=$HOSTLER_DEVICE_UDID" -derivedDataPath ios/build build'
-hostler run --device <alias> -- sh -c \
+hostler run --device iphone-air-sim -- sh -c \
   'xcrun simctl install "$HOSTLER_DEVICE_UDID" <App.app> && xcrun simctl launch "$HOSTLER_DEVICE_UDID" <bundle id>'
 ```
 
-## agent-device sessions
+No Simulator.app window opens and this path lists no physical devices. Never use
+`react-native run-ios`, because it lists physical devices. Each run releases its claim when its
+command ends, so no hold is left behind; hostler shuts down what it booted about 2 minutes after
+the last claim and session ends.
 
-agent-device takes a device by flags only. Inside a hostler run it needs the exported id:
+### agent-device daemons are separate processes
 
-```sh
-agent-device open com.example.app --serial "$ANDROID_SERIAL"      # Android
-agent-device open com.example.app --udid "$HOSTLER_DEVICE_UDID"   # iOS
+**agent-device daemons are separate processes.** Use per-phone agent-device daemons with
+`AGENT_DEVICE_STATE_DIR=<dir>` (one directory per device). Claims always go to
+`$HOME/.agent-device/device-claims`, whatever `AGENT_DEVICE_STATE_DIR` is, so hostler sees
+per-phone daemons under the same `HOME`; a daemon started under a different `HOME` is not seen.
+A session is seen only once agent-device publishes it (hostler reads agent-device about every
+5 s). A takeover closes published sessions through agent-device and cannot stop work a daemon
+has already accepted. This is the old tooling's limit too: its lease belongs to the daemon.
+
+A session with no workspace path, or a non-canonical one (`.` or `..`), maps to no workspace: a
+grant still blocks the device, but forget cannot attribute such a session.
+
+### Metro ports come from ranges
+
+**Metro ports come from ranges.** `hostler.toml` names the `metro` range and the machine's
+pools are a person's:
+
+```toml
+[ranges.metro]
+pool = "ports"
+slots = ["looky", "pulse"]
 ```
 
-`ANDROID_SERIAL` alone is ambiguous with several devices; pass `--serial`.
+The project reads `hostler ranges --json` (with its `generation`) and writes its own projection
+files — `hostler` writes no project file and exports no new variable. A projection sketch:
 
-There are two supported shapes:
+```js
+const view = JSON.parse(execFileSync('hostler', ['ranges', '--json']).toString()).data;
+const metro = view.allocations.find((a) => a.range === 'metro');
+// write MetroPorts.local.h / metro-ports.local.gradle with metro.slots and metro.generation
+```
 
-1. **A hold around the whole session:**
+`hostler guide ranges` has the full rules and projection sketch.
 
-   ```sh
-   hostler hold device pixel-9
-   agent-device open com.example.app --serial "$ANDROID_SERIAL"
-   # … drive the app …
-   agent-device close --session <session> --platform android --serial "$ANDROID_SERIAL"
-   hostler release <hold-id>
-   ```
+### `HOSTLER_VIRTUAL_ONLY=1` for test homes
 
-2. **One hostler run per command:**
+**`HOSTLER_VIRTUAL_ONLY=1` for test homes.** A test home runs with it. It reads **only emulators
+and simulators**: an
+`emulator-<n>` adb transport without a `usb:` field, and simctl; `devicectl` and `ideviceinfo`
+never run. It **never starts an adb server**, and refuses to boot an AVD when no adb server is
+already running. Its shared limits (the old tooling has them too): a deliberately spoofed device
+whose serial is exactly `emulator-<n>`, a phone whose TCP debugging port someone forwards to
+`localhost:5555`, and the small window in which an adb server dies between the check and the
+call. `hostler devices list` and `hostler status` print `virtual-only discovery: physical
+devices are not read` while it is on, and `hostler doctor` warns when it is set for the default
+home. A real home must leave it unset.
 
-   ```sh
-   hostler run --device pixel-9 -- agent-device open com.example.app --serial "$ANDROID_SERIAL"
-   ```
+## agent-device sessions
+
+agent-device takes a device by flags only: `--serial` on Android, `--udid` on iOS. **Every
+agent-device action runs inside its own `hostler run --device` lease**, as a fixed command in a
+single-quoted child shell, so the lease's exported variables expand in that child, never in the
+parent shell. Stop at the first failure (`set -e`), and pin the device: the child checks that the
+lease is on the device you meant (`HOSTLER_DEVICE_ID`: an AVD's name, a simulator's UDID) and that
+its transport is set, so an alias moved to another device, or a device lost between two actions,
+runs nothing:
+
+```sh
+set -e
+DEVICE_ID=Pixel_9   # this emulator's HOSTLER_DEVICE_ID: its AVD name (hostler devices show pixel-9-emu)
+hostler run --device pixel-9-emu --no-wait -- sh -c \
+  'test "$HOSTLER_DEVICE_ID" = "$1" && test -n "$ANDROID_SERIAL" && agent-device open com.example.app --serial "$ANDROID_SERIAL"' \
+  sh "$DEVICE_ID"
+# … one hostler run per action …
+hostler run --device pixel-9-emu --no-wait -- sh -c \
+  'test "$HOSTLER_DEVICE_ID" = "$1" && test -n "$ANDROID_SERIAL" && agent-device close --session default --platform android --serial "$ANDROID_SERIAL"' \
+  sh "$DEVICE_ID"
+```
+
+On iOS the same shape checks `HOSTLER_DEVICE_UDID` against the simulator's UDID and passes it:
+
+```sh
+hostler run --device iphone-air-sim --no-wait -- sh -c \
+  'test "$HOSTLER_DEVICE_UDID" = "$1" && agent-device open com.example.app --udid "$HOSTLER_DEVICE_UDID"' \
+  sh "$SIMULATOR_UDID"
+```
+
+`--no-wait` stops at once with exit **75** while another workspace has the device: nothing runs;
+try again later, or leave `--no-wait` out to wait up to 5 minutes. Each run's lease ends with its
+command, so between two actions another workspace may take the device: the next action then waits
+or stops, and never drives a device that is not yours. `ANDROID_SERIAL` alone is ambiguous with
+several devices; always pass `--serial`.
+
+**A whole session under one hold** is for a **program that spawns agent-device itself** (a test
+runner, the e2e provider), never for a shell recipe. It holds the device with `hostler hold device
+<alias> --while-parent --json`, so the hold ends when that program does, and takes the claim id and
+the resource id from the grant. Before **each** action it reads `hostler devices show --json
+<alias>` and acts only when all of these hold, otherwise it stops: the same resource id;
+`standing.state` is `mine` with that claim among `standing.claims`; the kind is `emulator` or
+`simulator`; and a transport is present and ready. A hold does not set `ANDROID_SERIAL` or
+`HOSTLER_DEVICE_*` in the parent shell; the program passes the checked transport to agent-device
+as `--serial` or `--udid` itself.
 
 A live session counts as **your workspace's** use of the device. It never blocks your workspace;
 it blocks every other workspace until it is closed. An agent-device session opened outside hostler
 shows up in hostler's view within about 5 seconds, so hold the device before opening one.
+Per-phone daemons use `AGENT_DEVICE_STATE_DIR`, but agent-device always writes its claims to
+`$HOME/.agent-device/device-claims`; a session that has no workspace path, or a non-canonical one,
+maps to no workspace, so a grant still blocks the device while `workspace forget` cannot
+attribute it.
 agent-device lets **one session hold a device**, so close yours before another session or an e2e
 slot needs it. A `--distinct` hold skips a device that carries your own session; it never joins,
 and with an exact selector on a device your workspace already claims it is refused.
@@ -270,7 +422,7 @@ At the end of a `run --device`, a release, or an expired or reaped hold, every l
 yours or was first seen inside that claim's window prints:
 
 ```
-[hostler] agent-device session s1 is still open on pixel-9: it blocks other workspaces until closed: agent-device close --session s1 --platform android --serial SERIAL0001
+[hostler] agent-device session s1 is still open on pixel-9-emu: it blocks other workspaces until closed: agent-device close --session s1 --platform android --serial SERIAL0001
 ```
 
 The run end and `release` print it on stderr; an expiry or reap writes it to the log and the claim's
@@ -311,13 +463,13 @@ machine, remove `~/.agent-device/device-claims` (a person's decision). While the
 unreadable, the checking line names the fix:
 
 ```
-checking for agent-device sessions on pixel-9 (agent-device status unreadable: node not found; fix: hostler devices tools --detect, or hostler devices tools --agent-device <path>; a person may release this device: hostler devices forget-sessions pixel-9)
+checking for agent-device sessions on pixel-9-emu (agent-device status unreadable: node not found; fix: hostler devices tools --detect, or hostler devices tools --agent-device <path>; a person may release this device: hostler devices forget-sessions pixel-9-emu)
 ```
 
 **A person can release one device** from this wait:
 
 ```sh
-hostler devices forget-sessions pixel-9
+hostler devices forget-sessions pixel-9-emu
 ```
 
 It is person-only: it prints the kept sessions and the checking state with their ages, and asks the
@@ -329,10 +481,11 @@ which sessions) and `devices show` lists it. The next claim end or good read app
 rules again. `--force` does not override the sessions wait. An agent uses --force only with
 the operator's explicit permission.
 
-**The old-daemon trap.** A still-running agent-device 0.21.0 daemon blocks the 0.21.36 CLI in the
-default state dir (`Daemon registration ownership could not be verified …`). Stop that daemon, or
-run it in a separate `AGENT_DEVICE_STATE_DIR`. Target **0.21.36** or newer; an older version only
-warns, and whatever `device status --json` returns is parsed.
+**The old-daemon trap.** A still-running older daemon can block a newer CLI in the default state
+dir. The case seen (historical): an agent-device 0.21.0 daemon blocked the 0.21.36 CLI with
+`Daemon registration ownership could not be verified …`. Stop that daemon, or run it in a separate
+`AGENT_DEVICE_STATE_DIR`. Target **0.21.46** or newer (`npm i -g agent-device@0.21.46`); an older
+version only warns, and whatever `device status --json` returns is parsed.
 
 ## Telemetry and installed apps
 
@@ -411,7 +564,7 @@ refusal is **78**; a queue outcome **75**; a signal 130/143; a usage error 2.
 | `device_not_ready` | The device is not booted. | `rerun with --boot` |
 | `alias_taken` | Another device holds the alias, ignoring case. | `choose another alias, or: hostler devices rename {holder} <other>` |
 | `boot_failed` | A `--boot` did not finish. | `hostler devices show {alias}; emulator output: {log path}` |
-| `tool_missing` | The tools status reports a missing adb or agent-device. | adb: `hostler devices tools --detect, or set ANDROID_HOME`; agent-device: `install it globally (npm i -g agent-device@0.21.36), or point at a project's copy: hostler devices tools --agent-device <checkout>/node_modules/agent-device/bin/agent-device.mjs` |
+| `tool_missing` | The tools status reports a missing adb or agent-device. | adb: `hostler devices tools --detect, or set ANDROID_HOME`; agent-device: `install it globally (npm i -g agent-device@0.21.46), or point at a project's copy: hostler devices tools --agent-device <checkout>/node_modules/agent-device/bin/agent-device.mjs` |
 | `permission_denied` / `not_interactive` | A physical `add`/`rename`/`remove`, or a `forget-sessions`, without a person at a terminal. | the command it prints (a person runs it) |
 | `resource_in_use` | `remove` while the device is claimed or waited for. | `hostler status` |
 | `force_required` | A takeover needs the operator's decision. | the takeover command it prints. An agent uses --force only with the operator's explicit permission. |
@@ -427,5 +580,5 @@ service's `{removed}` answer, `reserve` → `Claim`, `unreserve` → `()` (data 
 `--force` with `auto` exits 2: there is no alias to confirm, so name the device; `--confirmation` is the device's alias. An agent uses
 --force only with the operator's explicit permission.
 
-The e2e provider uses `hostler hold device auto:<platform> --distinct --while-parent`; see
-`integrations/e2e/README.md`.
+The e2e provider holds a device with `--distinct --while-parent`; a named device or an
+automatic selector is its option, documented with the provider in `integrations/e2e/README.md`.

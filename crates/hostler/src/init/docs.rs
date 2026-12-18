@@ -128,9 +128,11 @@ pub fn block(config: &ProjectConfig, facts: Facts, eol: &str) -> String {
     // React Native example): React Native's Android run in a React Native project, the
     // wrapper's install with a Gradle wrapper, as whole commands.
     let mut device_line = "- A device, for anything that installs or launches on a phone, \
-                           emulator or simulator (`adb install <apk>`): `hostler run --device \
-                           <alias|auto:android> -- <cmd>`, or hold one first with `hostler hold \
-                           device <alias|auto:android>`."
+                           emulator or simulator (`adb install <apk>`): name a registered \
+                           emulator or simulator alias: `hostler run --device <emulator-alias> \
+                           -- <cmd>`, or hold one first with `hostler hold device \
+                           <emulator-alias>`. A physical phone is the operator's choice; an agent \
+                           never uses `auto` or a physical alias."
         .to_string();
     let heavy_device =
         |cmd: &str| format!("`hostler run --heavy=gradle --device <alias> -- {cmd}`");
@@ -160,6 +162,14 @@ pub fn block(config: &ProjectConfig, facts: Facts, eol: &str) -> String {
         )),
     }
     lines.push(device_line);
+    if !config.ranges.is_empty() {
+        lines.push(
+            "- Ranges: `hostler ranges` shows this checkout's values (Metro ports, number \
+             blocks); `hostler ranges ensure` allocates them. hostler never writes your files; \
+             `hostler guide ranges`."
+                .into(),
+        );
+    }
     lines.push(
         "- A secret: `hostler run --secret <NAME> -- <cmd>`; ask for a missing one with \
          `hostler secret request <NAME> --reason \"<why>\"`."
@@ -926,11 +936,15 @@ mod tests {
             "{text}"
         );
         assert!(
-            text.contains("hostler run --device <alias|auto:android>"),
+            text.contains("hostler run --device <emulator-alias> -- <cmd>"),
             "{text}"
         );
         assert!(
-            text.contains("hostler hold device <alias|auto:android>"),
+            text.contains("hostler hold device <emulator-alias>"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("auto:android") && !text.contains("pixel-9"),
             "{text}"
         );
         assert!(
@@ -960,6 +974,28 @@ mod tests {
         assert!(!text.contains("com.example.muse"), "{text}");
     }
 
+    #[test]
+    fn the_block_has_a_ranges_line_only_when_ranges_are_declared() {
+        let plain = config();
+        let text = block_text(&plain, Facts::default());
+        assert!(!text.contains("- Ranges:"), "{text}");
+        let mut with_ranges = plain;
+        with_ranges.ranges.insert(
+            "metro".into(),
+            crate::project::config::RangeConfig {
+                pool: "ports".into(),
+                slots: vec!["looky".into(), "pulse".into()],
+            },
+        );
+        let text = block_text(&with_ranges, Facts::default());
+        assert!(text.contains("- Ranges:"), "{text}");
+        assert!(text.contains("`hostler ranges`"), "{text}");
+        assert!(text.contains("`hostler ranges ensure`"), "{text}");
+        assert!(text.contains("hostler never writes your files"), "{text}");
+        assert!(text.contains("`hostler guide ranges`"), "{text}");
+        assert!(text.lines().count() <= MAX_LINES, "{text}");
+    }
+
     /// The block's heavy and device lines for these `[heavy] commands` and facts.
     fn lines_for(heavy: &[&str], react_native: bool) -> (String, String) {
         let config = ProjectConfig {
@@ -982,9 +1018,11 @@ mod tests {
     #[test]
     fn the_block_fits_the_project() {
         const DEVICE: &str = "- A device, for anything that installs or launches on a phone, \
-                              emulator or simulator ({}): `hostler run --device \
-                              <alias|auto:android> -- <cmd>`, or hold one first with `hostler \
-                              hold device <alias|auto:android>`.";
+                              emulator or simulator ({}): name a registered emulator or simulator \
+                              alias: `hostler run --device <emulator-alias> -- <cmd>`, or hold \
+                              one first with `hostler hold device <emulator-alias>`. A physical \
+                              phone is the operator's choice; an agent never uses `auto` or a \
+                              physical alias.";
         let neutral = DEVICE.replace("{}", "`adb install <apk>`");
         // With a Gradle wrapper, the whole Gradle install (P6-L16, C-4).
         let gradle = |wrapper: &str| {
@@ -1081,8 +1119,8 @@ mod tests {
         use clap::CommandFactory;
 
         let samples = [
-            ("<alias|auto:android>", "pixel-9"),
-            ("<alias>", "pixel-9"),
+            ("<emulator-alias>", "pixel-9-emu"),
+            ("<alias>", "pixel-9-emu"),
             ("<task>", "assembleDebug"),
             ("<cmd>", "true"),
             ("<NAME>", "API_KEY"),
@@ -1097,6 +1135,19 @@ mod tests {
         ] {
             let config = ProjectConfig {
                 heavy: heavy.iter().map(|c| (*c).to_owned()).collect(),
+                ranges: if heavy.contains(&"pod install") {
+                    let mut ranges = std::collections::BTreeMap::new();
+                    ranges.insert(
+                        "metro".into(),
+                        crate::project::config::RangeConfig {
+                            pool: "ports".into(),
+                            slots: vec!["looky".into(), "pulse".into()],
+                        },
+                    );
+                    ranges
+                } else {
+                    std::collections::BTreeMap::new()
+                },
                 ..ProjectConfig::default()
             };
             let text = block_text(&config, Facts { react_native });
@@ -1114,22 +1165,15 @@ mod tests {
             );
             commands.push("hostler secret list".into());
             for command in &commands {
-                for auto in [false, true] {
-                    let mut filled = command.clone();
-                    for (placeholder, sample) in samples {
-                        let sample = if auto && placeholder == "<alias|auto:android>" {
-                            "auto:android"
-                        } else {
-                            sample
-                        };
-                        filled = filled.replace(placeholder, sample);
-                    }
-                    assert!(!filled.contains('<'), "an unfilled placeholder: {filled}");
-                    let argv: Vec<&str> = filled.split_whitespace().collect();
-                    let parsed = crate::cli::Cli::command().try_get_matches_from(&argv);
-                    assert!(parsed.is_ok(), "{filled}: {}", parsed.unwrap_err());
-                    seen += 1;
+                let mut filled = command.clone();
+                for (placeholder, sample) in samples {
+                    filled = filled.replace(placeholder, sample);
                 }
+                assert!(!filled.contains('<'), "an unfilled placeholder: {filled}");
+                let argv: Vec<&str> = filled.split_whitespace().collect();
+                let parsed = crate::cli::Cli::command().try_get_matches_from(&argv);
+                assert!(parsed.is_ok(), "{filled}: {}", parsed.unwrap_err());
+                seen += 1;
             }
         }
         assert!(seen >= 40, "{seen}");

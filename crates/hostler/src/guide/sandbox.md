@@ -78,6 +78,21 @@ prefix_rule(
     justification = "hostler reaches its per-user service over a Unix socket the sandbox blocks",
 )
 prefix_rule(
+    pattern = ["hostler", "ranges"],
+    decision = "allow",
+    justification = "hostler reaches its per-user service over a Unix socket the sandbox blocks",
+)
+prefix_rule(
+    pattern = ["hostler", "ranges", ["reassign", "pool", "import"]],
+    decision = "prompt",
+    justification = "this changes allocations, pools or imports a manifest: the operator decides",
+)
+prefix_rule(
+    pattern = ["hostler", "workspace", ["forget", "prune"]],
+    decision = "prompt",
+    justification = "this forgets a workspace: the operator decides",
+)
+prefix_rule(
     pattern = ["hostler", "service", ["status", "start"]],
     decision = "allow",
     justification = "hostler reaches its per-user service over a Unix socket the sandbox blocks",
@@ -124,6 +139,11 @@ It allows hostler's agent-facing commands and nothing else. With the rule in pla
 - The `hostler queue` rule covers the whole command, so a second rule makes its changes
   (`withdraw`, `release`, `capacity`, `stop`) a `prompt`: where both match, Codex takes the
   stricter one and asks the person first.
+- `hostler ranges` is allowed for reads and `ensure` (`hostler ranges`, `hostler ranges --json`,
+  `hostler ranges list`, `hostler ranges ensure`); the prompt rule makes `ranges reassign`,
+  `ranges pool` and `ranges import` ask first. `hostler workspace` and `hostler workspace list`
+  and `hostler workspace --lookup` are allowed; the prompt rule makes `workspace forget` and
+  `workspace prune` ask first. Where an allow and a prompt match, the prompt wins.
 - `hostler service install` is not in the rule. It replaces the OS registration and restarts the
   service (when forced, over live work), so under Codex a person runs it (or a session outside
   the sandbox). A sandboxed agent that tries it gets `sandbox_denied`; when

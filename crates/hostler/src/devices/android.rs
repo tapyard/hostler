@@ -80,13 +80,34 @@ pub fn transport_kind(line: &AdbLine) -> TransportKind {
     }
 }
 
+/// Whether a remembered adb serial names a **wireless** endpoint (P8a H1c): `host:port` with a
+/// numeric, non-zero port (`192.0.2.10:5555`, `[2001:db8::1]:5555`), or a wireless-debugging mDNS
+/// service name (`adb-<id>._adb-tls-connect._tcp`, `adb-<id>._adb._tcp`, either with a trailing
+/// dot). The store keeps serials without their transport kind, so this is the serial's shape:
+/// a USB serial (`R5CT000TEST`, no port) and `emulator-<n>` never match.
+pub fn wireless_serial(serial: &str) -> bool {
+    let serial = serial.trim();
+    let service = serial.strip_suffix('.').unwrap_or(serial);
+    let mdns = ["._adb-tls-connect._tcp", "._adb._tcp"]
+        .iter()
+        .any(|suffix| service.len() > suffix.len() && service.ends_with(suffix));
+    let host_port = serial.rsplit_once(':').is_some_and(|(host, port)| {
+        !host.is_empty()
+            && !port.is_empty()
+            && port.bytes().all(|b| b.is_ascii_digit())
+            && port.parse::<u16>().is_ok_and(|p| p != 0)
+    });
+    mdns || host_port
+}
+
 /// The identity is re-read when any of these changes (P-13).
 pub fn seen_key(line: &AdbLine) -> (String, Option<u32>, String) {
     (line.serial.clone(), line.transport_id, line.state.clone())
 }
 
 /// `ro.serialno`, `ro.product.model`, `ro.build.version.release`, `ro.build.version.sdk`,
-/// `ro.boot.qemu.avd_name`, `ro.kernel.qemu`, `ro.boot.qemu`: one `getprop` line each.
+/// `ro.boot.qemu.avd_name`, `ro.kernel.qemu`, `ro.boot.qemu`, `ro.product.manufacturer`: one
+/// `getprop` line each.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Identity {
     pub serialno: String,
@@ -95,6 +116,9 @@ pub struct Identity {
     pub sdk: Option<u32>,
     pub avd_name: Option<String>,
     pub qemu: bool,
+    /// `ro.product.manufacturer` (P8a H1c); `None` when the line is missing (a 7-line answer)
+    /// or empty.
+    pub manufacturer: Option<String>,
 }
 
 pub fn parse_identity(out: &str) -> Option<Identity> {
@@ -102,17 +126,18 @@ pub fn parse_identity(out: &str) -> Option<Identity> {
     if values.len() < 7 {
         return None;
     }
-    let avd_name = match values[4] {
-        "" => None,
-        name => Some(name.to_owned()),
+    let optional = |value: Option<&&str>| match value.copied() {
+        None | Some("") => None,
+        Some(value) => Some(value.to_owned()),
     };
     Some(Identity {
         serialno: values[0].to_owned(),
         model: values[1].to_owned(),
         release: values[2].to_owned(),
         sdk: values[3].parse().ok(),
-        avd_name,
+        avd_name: optional(values.get(4)),
         qemu: values[5] == "1" || values[6] == "1",
+        manufacturer: optional(values.get(7)),
     })
 }
 
@@ -869,6 +894,7 @@ mod tests {
             sdk: Some(34),
             avd_name: None,
             qemu: false,
+            manufacturer: None,
         }
     }
 
@@ -880,6 +906,7 @@ mod tests {
             sdk: Some(37),
             avd_name: Some(avd.into()),
             qemu: true,
+            manufacturer: None,
         }
     }
 
@@ -1553,6 +1580,92 @@ mod tests {
         assert_eq!(identity.avd_name, None);
         assert!(!identity.qemu);
         assert!(parse_identity("FAKE0SAMS01\nSM-S937B\n").is_none());
+    }
+
+    /// P8a H1c: the 8th line is `ro.product.manufacturer`; a 7-line answer (an older script)
+    /// and an empty 8th line both read as `None`.
+    #[test]
+    fn identity_reads_the_manufacturer_from_an_optional_eighth_line() {
+        let seven = identity_text("R5CT000TEST", "SM-S937B", "34", "", &["", ""]);
+        let eight = format!("{seven}samsung\n");
+        let identity = parse_identity(&eight).unwrap();
+        assert_eq!(identity.manufacturer.as_deref(), Some("samsung"));
+        assert_eq!(identity.serialno, "R5CT000TEST");
+        assert_eq!(identity.model, "SM-S937B");
+        assert_eq!(identity.sdk, Some(34));
+        assert_eq!(identity.avd_name, None);
+        assert!(!identity.qemu);
+        // Without a trailing newline, and with `\r\n` endings (`adb shell` on old devices).
+        assert_eq!(
+            parse_identity(eight.trim_end())
+                .unwrap()
+                .manufacturer
+                .as_deref(),
+            Some("samsung")
+        );
+        assert_eq!(
+            parse_identity(&eight.replace('\n', "\r\n"))
+                .unwrap()
+                .manufacturer
+                .as_deref(),
+            Some("samsung")
+        );
+
+        let old = parse_identity(&seven).unwrap();
+        assert_eq!(old.manufacturer, None);
+        assert_eq!(old.serialno, "R5CT000TEST");
+
+        for empty in [format!("{seven}\n"), format!("{seven}   \n")] {
+            let identity = parse_identity(&empty).unwrap();
+            assert_eq!(identity.manufacturer, None, "{empty:?}");
+            assert_eq!(identity.model, "SM-S937B");
+        }
+
+        let emulator = format!(
+            "{}Google\n",
+            identity_text(
+                "EMULATORSHARED",
+                "sdk_gphone64_arm64",
+                "37",
+                "Pixel_9",
+                &["1", ""]
+            )
+        );
+        let identity = parse_identity(&emulator).unwrap();
+        assert!(identity.qemu);
+        assert_eq!(identity.avd_name.as_deref(), Some("Pixel_9"));
+        assert_eq!(identity.manufacturer.as_deref(), Some("Google"));
+    }
+
+    /// P8a H1c: the endpoints a disconnected device remembers are its wireless serials only.
+    #[test]
+    fn wireless_serials_are_ip_port_and_mdns_names_only() {
+        for wireless in [
+            "192.0.2.10:5555",
+            "192.0.2.10:37099",
+            "[2001:db8::1]:5555",
+            "phone.local:5555",
+            "adb-R5CT000TEST-AbCdEf._adb-tls-connect._tcp",
+            "adb-R5CT000TEST-AbCdEf._adb-tls-connect._tcp.",
+            "adb-R5CT000TEST._adb._tcp",
+        ] {
+            assert!(wireless_serial(wireless), "{wireless:?}");
+        }
+        for not in [
+            "R5CT000TEST",
+            "emulator-5554",
+            "emulator-",
+            "",
+            ":5555",
+            "192.0.2.10:",
+            "192.0.2.10:0",
+            "192.0.2.10:99999",
+            "192.0.2.10:55a5",
+            "._adb-tls-connect._tcp",
+            "adb-R5CT000TEST-AbCdEf._adb-tls-pairing._tcp",
+        ] {
+            assert!(!wireless_serial(not), "{not:?}");
+        }
     }
 
     #[test]

@@ -1,4 +1,3 @@
-pub mod bridge;
 pub mod claims;
 pub mod cli;
 pub mod client;
@@ -13,6 +12,7 @@ pub mod mask;
 pub mod paths;
 pub mod procs;
 pub mod project;
+pub mod ranges;
 pub mod secrets;
 pub mod service;
 pub mod store;

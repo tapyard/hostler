@@ -1,0 +1,11 @@
+{
+  "id": 87,
+  "method": "workspace.lookup",
+  "params": {
+    "project": {
+      "common_dir": "/work/app/.git",
+      "name": "app"
+    },
+    "root": "/work/app"
+  }
+}

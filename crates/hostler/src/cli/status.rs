@@ -22,6 +22,8 @@ use crate::service::manager::OsManager;
 
 /// The bound on the human "this workspace" line (L40): a hanging mount never holds up the overview.
 const WORKSPACE_LINE_BOUND: Duration = Duration::from_secs(2);
+/// The bound on that line's two service calls (`workspace.lookup`, `ranges.show`).
+const WORKSPACE_CALLS_BOUND: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Args)]
 pub struct StatusArgs {
@@ -41,7 +43,7 @@ pub fn main(args: StatusArgs) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    runtime.block_on(async {
+    let code = runtime.block_on(async {
         let overview = collect().await;
         if args.json {
             // L40: the JSON answer is the contract's `Envelope<Overview>`; it never pays for the
@@ -64,13 +66,16 @@ pub fn main(args: StatusArgs) -> ExitCode {
                 {
                     outln!("{line}");
                 }
-                if let Some(line) = local_workspace_line().await {
+                for line in local_workspace_lines().await {
                     outln!("{line}");
                 }
                 ExitCode::SUCCESS
             }
         }
-    })
+    });
+    // H1c-9: an optional read left on a blocking worker never holds the exit.
+    runtime.shutdown_background();
+    code
 }
 
 async fn collect() -> Result<Overview, HostlerError> {
@@ -89,7 +94,12 @@ async fn collect_devices() -> Result<DevicesSnapshot, HostlerError> {
     // P4 R1-2: a denied state or socket directory is `sandbox_denied`.
     let paths = crate::client::resolve_paths()?;
     let mut client = Client::connect(&paths).await?;
-    let value = client.call(Request::DevicesList { all: false }).await?;
+    let value = client
+        .call(Request::DevicesList {
+            all: false,
+            workspace_id: None,
+        })
+        .await?;
     serde_json::from_value(value)
         .map_err(|e| internal(format!("unreadable answer from the service: {e}")))
 }
@@ -103,32 +113,82 @@ async fn collect_machines() -> Result<crate::contract::machines::MachinesSnapsho
         .map_err(|e| internal(format!("unreadable answer from the service: {e}")))
 }
 
-/// L40: this is a read. It reads the id file the service wrote, if any, and says when this
-/// checkout has none; it never calls `workspace.resolve`. Bounded, because a dead mount hangs
-/// `find_checkout` too.
-async fn local_workspace_line() -> Option<String> {
-    let task = tokio::task::spawn_blocking(local_workspace_info);
-    match tokio::time::timeout(WORKSPACE_LINE_BOUND, task).await {
-        Ok(Ok(line)) => line,
-        _ => None,
+/// L40: this is a read. P8a: the checkout is identified with `workspace.lookup` from its git
+/// layout alone (never registered, never a raw id from the id file, never through
+/// `hostler.toml`, H1c-9), and this checkout's ranges follow its line. `hostler.toml` is read
+/// separately, bounded, only for the declared ranges: unreadable, slow or invalid, the line and
+/// the allocations still print. The service calls share one bound; the runtime is shut down in
+/// the background, so no stuck read holds the exit. Never starts a service.
+async fn local_workspace_lines() -> Vec<String> {
+    let found = tokio::task::spawn_blocking(|| {
+        let cwd = std::env::current_dir().ok()?;
+        // H1c-2-1: lossless only; another checkout's context is never shown.
+        crate::project::checkout_lossless(&cwd).ok()
+    });
+    let checkout = match tokio::time::timeout(WORKSPACE_LINE_BOUND, found).await {
+        Ok(Ok(Some(checkout))) => checkout,
+        _ => return Vec::new(),
+    };
+    match tokio::time::timeout(WORKSPACE_CALLS_BOUND, workspace_lines(&checkout)).await {
+        Ok(Ok(lines)) => lines,
+        _ => Vec::new(),
     }
 }
 
-fn local_workspace_info() -> Option<String> {
-    let cwd = std::env::current_dir().ok()?;
-    let checkout = crate::project::find_checkout(&cwd).ok()?;
+/// The declared ranges of `hostler.toml`, bounded; `[]` when it is absent, invalid or slow.
+async fn declared_ranges(root: &std::path::Path) -> Vec<crate::contract::ranges::RangeDecl> {
+    let root = root.to_owned();
+    let read = tokio::task::spawn_blocking(move || crate::project::config::load(&root));
+    match tokio::time::timeout(WORKSPACE_LINE_BOUND, read).await {
+        Ok(Ok(Ok(Some(config)))) => config.range_decls(),
+        _ => Vec::new(),
+    }
+}
+
+async fn workspace_lines(checkout: &crate::project::Checkout) -> Result<Vec<String>, HostlerError> {
+    let paths = crate::client::resolve_paths()?;
+    let mut client = Client::connect(&paths).await?;
     let path = crate::project::display_path(&checkout.workspace_root);
-    Some(match crate::workspace::read_id_file(&checkout.git_dir) {
-        Some(file) => format!(
-            "This workspace: {} ({})",
-            sanitize_for_terminal(&path),
-            sanitize_for_terminal(&file.id)
-        ),
-        None => format!(
-            "This checkout ({}) is not registered yet; run `hostler workspace`.",
+    let value = client
+        .call(Request::WorkspaceLookup(
+            crate::contract::claims::WorkspaceLookupQuery {
+                project: crate::contract::secrets::ProjectRef {
+                    common_dir: crate::project::display_path(&checkout.common_dir),
+                    name: String::new(),
+                },
+                root: path.clone(),
+            },
+        ))
+        .await?;
+    let found: crate::contract::claims::WorkspaceLookup = serde_json::from_value(value)
+        .map_err(|e| internal(format!("unreadable answer from the service: {e}")))?;
+    let Some(workspace) = found.workspace else {
+        return Ok(vec![format!(
+            "This checkout ({}) is not registered yet (or it is a copy, or was forgotten); run \
+             `hostler workspace`.",
             sanitize_for_terminal(&path)
-        ),
-    })
+        )]);
+    };
+    let mut lines = vec![format!(
+        "This workspace: {} ({})",
+        sanitize_for_terminal(&workspace.path),
+        sanitize_for_terminal(&workspace.id)
+    )];
+    let declared = declared_ranges(&checkout.workspace_root).await;
+    let value = client
+        .call(Request::RangesShow(crate::contract::ranges::RangesShow {
+            workspace_id: Some(workspace.id),
+            declared,
+        }))
+        .await?;
+    let view: crate::contract::ranges::RangesView = serde_json::from_value(value)
+        .map_err(|e| internal(format!("unreadable answer from the service: {e}")))?;
+    lines.extend(
+        crate::cli::ranges::view_lines(&view)
+            .into_iter()
+            .map(|line| format!("  ranges: {line}")),
+    );
+    Ok(lines)
 }
 
 fn internal(message: String) -> HostlerError {
